@@ -1,5 +1,6 @@
 -- Atlas BSS loader that shows every step on screen, so it can't fail silently.
-local URL = "https://raw.githubusercontent.com/reelreal17-arch/atlas-edit/main/main.lua"
+local REPO = "reelreal17-arch/atlas-edit"
+local RAW = "https://raw.githubusercontent.com/" .. REPO .. "/"
 
 local parent
 pcall(function() parent = gethui and gethui() end)
@@ -51,10 +52,17 @@ end
 
 say("2/4 Downloading Atlas (about 5.6 MB)...")
 task.wait(0.2)
+-- Ask GitHub for the newest version's ID. Links with an ID never give an old saved copy.
+local version = "main"
+pcall(function()
+    local info = game:HttpGet("https://api.github.com/repos/" .. REPO .. "/commits/main")
+    version = info:match('"sha"%s*:%s*"(%x+)"') or version
+end)
+local shortVersion = version:sub(1, 7)
 local source, lastErr
 for _ = 1, 3 do
     local ok, result = pcall(function()
-        return game:HttpGet(URL .. "?t=" .. os.time()) -- ?t= helps skip old saved copies
+        return game:HttpGet(RAW .. version .. "/main.lua")
     end)
     if ok and type(result) == "string" and #result > 0 then
         source = result
@@ -71,7 +79,7 @@ if not source:find("return AtlasBSS_Main(...)", -200, true) then
     return stop("download got cut off (" .. #source .. " bytes). Run it again")
 end
 
-say("3/4 Downloaded (" .. math.floor(#source / 1000) .. " KB). Compiling, this can freeze for a bit...")
+say("3/4 Downloaded version " .. shortVersion .. " (" .. math.floor(#source / 1000) .. " KB). Compiling, this can freeze for a bit...")
 task.wait(0.5)
 local chunk, compileErr = loadstring(source)
 if type(chunk) ~= "function" then return stop("compile error: " .. tostring(compileErr)) end
@@ -95,7 +103,7 @@ if not ok then return stop("Atlas error: " .. err) end
 
 _G.loading = false
 if _G.atlas and _G.atlas ~= before then
-    say("Done, Atlas started. If you don't see the menu, send a pic.\nTap to close.")
+    say("Done, Atlas started (version " .. shortVersion .. "). If you don't see the menu, send a pic.\nTap to close.")
     task.wait(8)
     gui:Destroy()
 else
