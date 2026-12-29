@@ -16,7 +16,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - Added a loader that shows each step on screen
 - Puffshrooms: choose when Maintain 100x starts refreshing, and new ones are no longer skipped before their timer loads
 - Convert By Field Boost: pick the balloon convert time for 1x to 4x boosts in Bamboo, Pine Tree and Blue Flower
-- Red Main (Pepper Patch): stays in marks, times X-Flame with Scorching Star, Precise Marks, Smileys and bear morphs saved for the star Always goes for 3 Precise Marks first, walks in straight lines, and shows what it is doing on screen.
+- Red Main (Pepper Patch): gets 3 Precise Marks up before Scorching Star and keeps them up, times X-Flame and dark flames with it, stays in marks, saves Smileys and bear morphs, follows the normal Atlas farming switches for everything else, and shows its status on screen
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
 
 `main.lua` is an unpacked copy of an older Atlas build. It does not get official Atlas updates.
