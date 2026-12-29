@@ -76066,7 +76066,7 @@ AtlasRedSetup = function(o)
                 end
                 -- the more flames in reach the better, and the middle of them beats the edge
                 local score = worth + math.min(near, 12) / 12 * flameWorth
-                if near > 0 then score = score + (1 - spread / near / FLAME_REACH ^ 2) * math.min(near, 6) / 6 * flameWorth * 0.4 end
+                if near > 0 then score = score + (1 - spread / near / FLAME_REACH ^ 2) * math.min(near, 6) / 6 * flameWorth * 0.8 end
                 if covered == 0 and next(marks) then score = score - 4 end
                 for _, bloom in ipairs(blooms) do
                     if (bloom.X - x) ^ 2 + (bloom.Z - z) ^ 2 <= 196 then score = score + 0.8 break end
@@ -76083,7 +76083,9 @@ AtlasRedSetup = function(o)
                 if bestSpot and x == bestSpot.X and z == bestSpot.Z then old = pull end
             end
         end
-        if not old or bestScore > old + (preciseMarks() > 0 and 3 or 0.8) then bestSpot = best.spot end -- only move over for something clearly better
+        -- Going to another mark has to be clearly better. Settling into the middle of the flames around here doesn't.
+        local need = bestSpot and flat(best.spot, bestSpot) <= 14 and 0.15 or preciseMarks() > 0 and 3 or 0.8
+        if not old or bestScore > old + need then bestSpot = best.spot end
         AtlasRed.homeFlames = 0
         for _, cell in ipairs(grid) do if cell.spot.X == bestSpot.X and cell.spot.Z == bestSpot.Z then AtlasRed.homeFlames = cell.near end end
         return bestSpot
