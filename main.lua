@@ -13073,6 +13073,7 @@ LocalFX = function(__up)
                         ID = arg3.ID,
                         Position = arg3.Pos,
                         Gold = arg3.Gold,
+                        End = os.clock() + (arg3.Dur or 4),
                     }
                     __up[3][1] = __up[3][1] + 1
                     __up[2][1].bubbles[arg3.ID] = r8
@@ -75048,7 +75049,8 @@ AtlasPathSetup = function(o)
     ------------------------------------------------ building the Pop Star from under balloons (mains)
     -- While the star is up every bubble you pop makes it stronger. Bubbles pop from 8 studs away, so stand on the
     -- balloon's side of the bubble: it still pops, and you never leave the balloon.
-    local POP, BUBBLE_LIFE = 7, 4
+    local pop, BUBBLE_LIFE = 7, 4 -- pop shrinks by itself if bubbles don't pop from that far
+    local RUSH = 30 -- higher = goes further from the balloons for bubbles
     local bubbleSeen = setmetatable({}, { __mode = "k" })
     local bubbleTries = setmetatable({}, { __mode = "k" }) -- times it stood in reach and nothing popped
     local shade, shadeAt = {}, 0
@@ -75056,15 +75058,25 @@ AtlasPathSetup = function(o)
         local buffs = o.buffs[1]
         return buffs["Pop Star Aura"] and true or false
     end
-    local function underBalloon(spot)
+    -- The star maxes out at 250 pops. Until then it rushes, after that it stays under the balloons and collects as usual.
+    local STAR_MAX = 250
+    local function starFull()
+        local ok, count = pcall(function()
+            return tonumber((o.buffs[1].Graph.popstar.Text:gsub(",", "")):match("%d+"))
+        end)
+        return ok and count ~= nil and count >= STAR_MAX
+    end
+    -- How far outside the balloons a spot is (0 = under one)
+    local function outside(spot)
+        local closest = math.huge
         for _, b in ipairs(shade) do
-            if (b.X - spot.X) ^ 2 + (b.Z - spot.Z) ^ 2 <= settings().popreach ^ 2 then return true end
+            closest = math.min(closest, math.sqrt((b.X - spot.X) ^ 2 + (b.Z - spot.Z) ^ 2))
         end
-        return false
+        return #shade == 0 and 0 or math.max(0, closest - settings().popreach)
     end
     -- Where to stand to pop the most bubbles for the least walking, without leaving the balloons
     local function findBubble(path, root)
-        if not path.face or not settings().popstar or not starUp() then return nil end
+        if not path.face or not settings().popstar or not starUp() or starFull() then return nil end
         local now = os.clock()
         if now - shadeAt > 0.2 then shade, shadeAt = myBalloons(path), now end
         local speed = math.max(o.humanoid().WalkSpeed, 8)
@@ -75076,42 +75088,67 @@ AtlasPathSetup = function(o)
                 if type(id) == "table" or typeof(id) == "Instance" then
                     bubbleSeen[id] = bubbleSeen[id] or now
                 end
-                local age = now - (bubbleSeen[id] or now)
-                if age < BUBBLE_LIFE and (bubbleTries[id] or 0) < 2 then
-                    table.insert(list, { id = id, spot = spot, left = BUBBLE_LIFE - age, worth = type(value) == "table" and value.Gold and 1.5 or 1 })
+                local left = type(value) == "table" and value.End and value.End - now or BUBBLE_LIFE - (now - (bubbleSeen[id] or now))
+                if left > 0 and (bubbleTries[id] or 0) < 2 then
+                    table.insert(list, { id = id, spot = spot, left = left, worth = type(value) == "table" and value.Gold and 1.5 or 1 })
                 end
             end
         end
-        local best, bestAim, bestScore = nil, nil, 0
+        local reach2 = (pop + 0.5) ^ 2
+        local me = root.Position
+        -- Bubbles popped by standing on a spot after walking for "travel" seconds. "skip" = already counted.
+        local function count(x, z, travel, skip)
+            local worth, hit = 0, {}
+            for i, other in ipairs(list) do
+                if not (skip and skip[i]) and (other.spot.X - x) ^ 2 + (other.spot.Z - z) ^ 2 <= reach2 and travel < other.left then
+                    worth, hit[i] = worth + other.worth, true
+                end
+            end
+            return worth, hit
+        end
+        local spots = {}
         for _, b in ipairs(list) do
-            -- step toward the closest balloon (or toward yourself if there are none)
-            local toward, closest = root.Position, math.huge
+            -- stand on the side of the bubble that's closest to a balloon (or to you, if there are none)
+            local toward, closest = me, math.huge
             for _, s in ipairs(shade) do
                 local d = (s.X - b.spot.X) ^ 2 + (s.Z - b.spot.Z) ^ 2
                 if d < closest then toward, closest = s, d end
             end
-            local dx, dz = toward.X - b.spot.X, toward.Z - b.spot.Z
-            local length = math.sqrt(dx * dx + dz * dz)
-            local move = length > 0 and math.min(bubbleTries[b.id] and 3 or POP, length) / length or 0 -- didn't pop from there: get closer
-            local aim = Vector3.new(b.spot.X + dx * move, root.Position.Y, b.spot.Z + dz * move)
-            local fine = (#shade == 0 or underBalloon(aim)) and pathDistance(path, aim.X, aim.Z) <= settings().leash
-                and math.abs(aim.X - path.center.X) < path.halfX and math.abs(aim.Z - path.center.Z) < path.halfZ
-            for _, r in ipairs(fine and settings().nogo and path.nogo or {}) do
-                if aim.X >= r.minX and aim.X <= r.maxX and aim.Z >= r.minZ and aim.Z <= r.maxZ then fine = false end
-            end
-            if fine then
-                local travel = math.sqrt((aim.X - root.Position.X) ^ 2 + (aim.Z - root.Position.Z) ^ 2) / speed
-                if travel < b.left then
-                    local worth = 0
-                    for _, other in ipairs(list) do
-                        if (other.spot.X - aim.X) ^ 2 + (other.spot.Z - aim.Z) ^ 2 <= (POP + 0.5) ^ 2 and travel < other.left then
-                            worth = worth + other.worth
-                        end
-                    end
-                    local score = worth / (travel + 0.1)
-                    if score > bestScore then best, bestAim, bestScore = b, aim, score end
+            for try = 1, #shade > 0 and 2 or 1 do
+                if try == 2 then toward = me end -- or just the nearest edge of it
+                local dx, dz = toward.X - b.spot.X, toward.Z - b.spot.Z
+                local length = math.sqrt(dx * dx + dz * dz)
+                local move = length > 0 and math.min(bubbleTries[b.id] and pop / 2 or pop, length) / length or 0 -- didn't pop from there: get closer
+                local x, z = b.spot.X + dx * move, b.spot.Z + dz * move
+                local fine = math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
+                for _, r in ipairs(fine and settings().nogo and path.nogo or {}) do
+                    if x >= r.minX and x <= r.maxX and z >= r.minZ and z <= r.maxZ then fine = false end
+                end
+                local travel = math.sqrt((x - me.X) ^ 2 + (z - me.Z) ^ 2) / speed
+                if fine and travel < b.left then
+                    local worth, hit = count(x, z, travel)
+                    -- spots under a balloon count for more, but it will leave them for a big group
+                    local weight = 1 / (1 + outside({ X = x, Z = z }) / RUSH)
+                    table.insert(spots, { b = b, x = x, z = z, travel = travel, worth = worth * weight, hit = hit, weight = weight })
                 end
             end
+        end
+        for _, a in ipairs(spots) do a.score = a.worth / (a.travel + 0.12) end
+        table.sort(spots, function(a, c) return a.score > c.score end)
+        -- For the best few, also look at where it could go next
+        local best, bestAim, bestScore = nil, nil, 0
+        for i = 1, math.min(6, #spots) do
+            local a = spots[i]
+            local score = a.score
+            for k = 1, math.min(12, #spots) do
+                local c = spots[k]
+                if k ~= i then
+                    local travel = a.travel + math.sqrt((c.x - a.x) ^ 2 + (c.z - a.z) ^ 2) / speed
+                    local more = count(c.x, c.z, travel, a.hit) * c.weight
+                    if more > 0 then score = math.max(score, (a.worth + more) / (travel + 0.24)) end
+                end
+            end
+            if score > bestScore then best, bestAim, bestScore = a.b, Vector3.new(a.x, me.Y, a.z), score end
         end
         return best, bestAim
     end
@@ -75129,6 +75166,7 @@ AtlasPathSetup = function(o)
                 if standing ~= bubble.id then
                     standing, standingAt = bubble.id, os.clock()
                 elseif os.clock() - standingAt > 0.2 then
+                    pop = math.max(2.5, pop - 0.75)
                     bubbleTries[bubble.id] = (bubbleTries[bubble.id] or 0) + 1
                     standing = nil
                 end
@@ -75136,6 +75174,85 @@ AtlasPathSetup = function(o)
             humanoid:MoveTo(aim)
             RunService.Heartbeat:Wait()
         end
+    end
+
+    ------------------------------------------------ alts: Summon Frog tokens and dodging bubbles
+    local FROG = "4528414666"
+    -- The closest Summon Frog token anywhere in the field (on their side with Farm Near Position)
+    local function findFrog(path, root)
+        if path.face or not settings().frogs then return nil end
+        local best, bestDistance = nil, math.huge
+        for token in pairs(o.state[1].tokens or {}) do
+            local ok, spot = pcall(function()
+                return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:find(FROG, 1, true) and token.Position
+            end)
+            if ok and spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ
+                and AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot }) then
+                local skip = false
+                for _, b in ipairs(blocked) do
+                    if os.clock() < b.till and math.abs(b.x - spot.X) < 4 and math.abs(b.z - spot.Z) < 4 then skip = true end
+                end
+                local d = (spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2
+                if not skip and d < bestDistance then best, bestDistance = token, d end
+            end
+        end
+        return best
+    end
+    local function grabFrog(path)
+        local started, movedFrom, movedAt = os.clock(), nil, os.clock()
+        while os.clock() - started < 5 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            local token = findFrog(path, root)
+            if not token then return end
+            busyUntil = os.clock() + 8
+            humanoid:MoveTo(Vector3.new(token.Position.X, root.Position.Y, token.Position.Z))
+            if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
+                movedFrom, movedAt = root.Position, os.clock()
+            elseif os.clock() - movedAt > 1 then -- can't get to it
+                table.insert(blocked, { x = token.Position.X, z = token.Position.Z, till = os.clock() + 20 })
+                return
+            elseif os.clock() - movedAt > 0.4 then
+                humanoid.Jump = true
+            end
+            RunService.Heartbeat:Wait()
+        end
+    end
+    -- Bends an alt's walk around bubbles so the main gets to pop them. It never leaves the path's corridor.
+    local TURNS = { 0, 20, -20, 40, -40, 60, -60 }
+    local function dodge(path, from, target)
+        local dx, dz = target.X - from.X, target.Z - from.Z
+        local length = math.sqrt(dx * dx + dz * dz)
+        if not settings().dodge or length < 6 then return target end
+        local near = {}
+        for key, value in pairs(o.state[1].bubbles or {}) do
+            local spot = spotOf(key, value)
+            if spot then
+                local d = (spot.X - from.X) ^ 2 + (spot.Z - from.Z) ^ 2
+                if d > 64 and d < 900 then table.insert(near, spot) end
+            end
+        end
+        if #near == 0 then return target end
+        dx, dz = dx / length, dz / length
+        local ahead = math.min(16, length)
+        local best, bestCost = target, math.huge
+        for _, turn in ipairs(TURNS) do
+            local a = math.rad(turn)
+            local x, z = dx * math.cos(a) - dz * math.sin(a), dx * math.sin(a) + dz * math.cos(a)
+            local endX, endZ = from.X + x * ahead, from.Z + z * ahead
+            if turn == 0 or pathDistance(path, endX, endZ) <= math.min(10, settings().leash) then
+                local cost = math.abs(turn) / 60
+                for _, b in ipairs(near) do
+                    local along = math.clamp((b.X - from.X) * x + (b.Z - from.Z) * z, 0, ahead)
+                    local ex, ez = b.X - (from.X + x * along), b.Z - (from.Z + z * along)
+                    if ex * ex + ez * ez < 81 then cost = cost + 1 end
+                end
+                if cost < bestCost then
+                    best, bestCost = turn == 0 and target or Vector3.new(endX, target.Y, endZ), cost
+                end
+            end
+        end
+        return best
     end
 
     local walk = { id = nil, index = 1, last = 0 }
@@ -75221,8 +75338,20 @@ AtlasPathSetup = function(o)
             end
             if os.clock() >= nextMove then
                 local aim = walk.resume or target
+                if not path.face and not walk.resume then
+                    aim = dodge(path, root.Position, target)
+                    if aim ~= target then -- going around something can carry it past the point
+                        local index = skipPassed(path, walk.index, root.Position)
+                        if index ~= walk.index then
+                            walk.index, walked = index, 0
+                            target = path.points[index]
+                            giveUp = flat(target) / speed + 1.5
+                            aim = dodge(path, root.Position, target)
+                        end
+                    end
+                end
                 humanoid:MoveTo(Vector3.new(aim.X, root.Position.Y, aim.Z))
-                nextMove = os.clock() + 0.25
+                nextMove = os.clock() + (path.face and 0.25 or 0.1)
             end
             -- Pushing against a wall or a bamboo stalk: jump, then skip to the next point
             if flat(stuckAt) > 2 then
@@ -75242,8 +75371,9 @@ AtlasPathSetup = function(o)
 
             local now, leftAt = os.clock(), root.Position
             local bubble = findBubble(path, root)
-            if bubble or findBall(path, root) then
-                if bubble then popBubbles(path) else chaseBall(path) end
+            local frog = findFrog(path, root)
+            if frog or bubble or findBall(path, root) then
+                if frog then grabFrog(path) elseif bubble then popBubbles(path) else chaseBall(path) end
                 root, humanoid = o.root(), o.humanoid()
                 if not root or not humanoid then break end
                 cameBack(leftAt)
@@ -75295,7 +75425,7 @@ AtlasPathSetup = function(o)
                                 table.insert(blocked, { x = goal.X, z = goal.Z, till = os.clock() + 20 })
                             end
                         end
-                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or findBubble(path, at) or (not combo and nextFalling(at, speed)) then
+                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or findBubble(path, at) or findFrog(path, at) or (not combo and nextFalling(at, speed)) then
                             if not done then task.cancel(thread) end
                             if not path.face and not blockedNow then noDigitalUntil = os.clock() + 4 end
                             nextLook = 0
@@ -75371,6 +75501,8 @@ AtlasPathMenu = function(folder, configCell)
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
     folder.AddSwitch("Mains Build Pop Star Under Balloons", nil, "pathpatterns", "popstar")
+    folder.AddSwitch("Alts Go For Summon Frog Tokens", nil, "pathpatterns", "frogs")
+    folder.AddSwitch("Alts Dodge Bubbles", nil, "pathpatterns", "dodge")
     folder.AddSlider("Stay This Close To Balloons (studs)", nil, 4, 25, "pathpatterns", "popreach")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
@@ -75841,7 +75973,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, show = false, face = "Auto (Mains Only)",
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
