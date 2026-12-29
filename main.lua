@@ -9352,7 +9352,7 @@ Crypto_Converting_hive_balloon_1838 = function(__up)
                     else
                         r4 = 0
                     end
-                    if r4 <= AtlasConvertAt(__up[1][1], r4) then
+                    if r4 <= __up[1][1].convert.convertHiveBalloonAt then
                         r4 = __up[4][1].log
                         r4("Converting hive balloon")
                     elseif __up[1][1].convert.convert6xBubbleBloat then
@@ -22504,7 +22504,7 @@ Crypto_Honey_Mask_3294 = function(__up)
                         else
                             r4 = 0
                         end
-                        if r4 <= AtlasConvertAt(__up[2][1], r4) then
+                        if r4 <= __up[2][1].convert.convertHiveBalloonAt then
                             if __up[2][1].convert.resetWhenConverting then
                                 r2 = bit32.bxor(r2, 1289784405)
                                 r5 = __up[13][1].SpawnPos.Value.Position
@@ -36725,6 +36725,10 @@ Crypto_Meteor_Shower_Found_in_5428 = function(__up)
                 end
                 if __up[1][1].face.shiftlock then
                     __up[46][1]:handleShiftLock(true)
+                end
+                if AtlasPath.step and AtlasPath.step(r37) then -- My Patterns
+                    r4 = 10
+                    return
                 end
                 if r36.patternenabled then
                     _pc = 10900872
@@ -74277,192 +74281,490 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
 end
 -- ===== End Auto Glitter =====
 
--- ===== Added: Convert By Boost =====
--- Picks "Convert Balloon At" from the boost on the field you're farming.
--- Can also test times and keep whichever makes the most honey per minute.
-AtlasConvertState = { latch = nil, latchUntil = 0, get = nil }
+-- ===== Added: My Patterns =====
+-- Walks a fixed path in a field while Atlas's own collector still grabs things close to that path.
+-- Points are 0 to 1 across the field, read off top-down pictures: x = left to right, y = top to bottom.
+-- Plates are studs from the picture's top left corner (Natro's Plate: 8 squares turning around one spot).
+AtlasPathFields = {
+    -- "standard": picture right = +X, down = +Z.   "turned": picture right = +Z, up = +X.
+    { name = "Pine Tree Forest", key = "pine", view = "standard", default = "Tadskirt Pinetree", patterns = {
+        ["Tadskirt Pinetree"] = { alwaysCombo = true, -- goes around the main's Plate area in the top left
+            points = { { .08, .74 }, { .80, .74 }, { .82, .10 }, { .93, .10 }, { .93, .84 }, { .08, .84 } },
+            nogo = { { 0, 0, .74, .46 } },
+        },
+        ["Main Pinetree"] = {
+            face = true,
+            plates = { { 20, 20 }, { 48, 20 } },
+            nogo = { { 0, .60, .78, 1 } },
+        },
+    } },
+    { name = "Bamboo Field", key = "bamboo", view = "turned", default = "Tadskirt Bamboo", patterns = {
+        ["Tadskirt Bamboo"] = { alwaysCombo = true,
+            points = { { .05, .87 }, { .72, .87 }, { .73, .31 }, { .82, .33 }, { .82, .84 }, { .72, .92 }, { .05, .92 } },
+        },
+        ["Main Bamboo"] = {
+            face = true,
+            points = {
+                { .90, .58 }, { .90, .90 }, { .74, .90 }, { .74, .58 }, { .58, .58 }, { .58, .90 }, { .42, .90 }, { .42, .58 },
+                { .26, .58 }, { .26, .90 }, { .10, .90 }, { .90, .90 }, { .90, .80 }, { .10, .80 }, { .10, .69 }, { .90, .69 },
+                { .90, .62 }, { .10, .62 }, { .10, .58 },
+            },
+        },
+    } },
+    { name = "Blue Flower Field", key = "blue", view = "turned", default = "Tadskirt Blue Flower", patterns = {
+        ["Tadskirt Blue Flower"] = { alwaysCombo = true,
+            points = { { .10, .30 }, { .08, .95 }, { .78, .95 }, { .78, .91 }, { .18, .91 }, { .18, .59 }, { .15, .30 } },
+        },
+        ["Main Blue Flower"] = {
+            face = true,
+            points = {
+                { .15, .74 }, { .15, .94 }, { .31, .94 }, { .31, .74 }, { .46, .74 }, { .46, .94 }, { .62, .94 }, { .62, .74 },
+                { .77, .74 }, { .77, .94 }, { .80, .78 }, { .06, .78 }, { .06, .68 }, { .80, .68 }, { .80, .59 }, { .06, .59 },
+            },
+            nogo = { { 0, 0, 1, .35 } },
+        },
+    } },
+    { name = "Pepper Patch", key = "pepper", view = "standard", default = "Middle Snake", patterns = {
+        ["Middle Snake"] = {
+            points = {
+                { .25, .30 }, { .75, .30 }, { .75, .43 }, { .25, .43 }, { .25, .56 }, { .75, .56 }, { .75, .69 }, { .25, .69 },
+            },
+        },
+    } },
+}
 
--- Used by Atlas's two balloon checks. "left" is the minutes left on Balloon Blessing.
-AtlasConvertAt = function(config, left)
-    local state = AtlasConvertState
-    local at = config.convert.convertHiveBalloonAt
-    if config.convertboost and config.convertboost.enabled and state.get then
-        local ok, value = pcall(state.get)
-        if ok and value then at = value end
-    end
-    -- Once a trip starts, keep that time for 2 minutes so a boost ending on the way doesn't cancel it
-    local now = os.clock()
-    if state.latch and now < state.latchUntil then
-        at = math.max(at, state.latch)
-    elseif left <= at then
-        state.latch, state.latchUntil = at, now + 120
-    end
-    return at
-end
+AtlasPath = { step = nil }
 
-AtlasConvertByBoost = function(folder, configCell, buffsCell, fieldNameCell)
-    local TEST_TIMES = { 45, 48, 51, 54, 57 }
-    local RUNS_NEEDED = 3
-    local KEYS = { [0] = "none", "x1", "x2", "x3", "x4" }
+AtlasPathSetup = function(o)
+    -- o: config, state, shared, name, tokenIds (cells) and root, humanoid, makeCollector (functions)
+    local RunService = game:GetService("RunService")
+    local EDGE = 4 -- studs kept between the path and the field's edge
 
-    folder.AddSwitch("Convert Time By Boost", nil, "convertboost", "enabled")
-    folder.AddSlider("No Boost (blessing minutes)", nil, 5, 59, "convertboost", "none")
-    folder.AddSlider("1x Boost", nil, 5, 59, "convertboost", "x1")
-    folder.AddSlider("2x Boost", nil, 5, 59, "convertboost", "x2")
-    folder.AddSlider("3x Boost", nil, 5, 59, "convertboost", "x3")
-    folder.AddSlider("4x Boost", nil, 5, 59, "convertboost", "x4")
-    folder.AddSwitch("Auto Find Best Times", nil, "convertboost", "auto")
-    local label = folder.AddLabel("Convert By Boost: off")
-    local resultLabel = folder.AddLabel("Best so far: not tested")
-    for _, item in ipairs({ label, resultLabel }) do
-        item.TextWrapped = false
-        item.TextTruncate = Enum.TextTruncate.AtEnd
-    end
+    local fields = {}
+    for _, info in ipairs(AtlasPathFields) do fields[info.name] = info end
 
-    local player = game:GetService("Players").LocalPlayer
-    local http = game:GetService("HttpService")
-    local file = "atlasconverttimes-" .. player.Name .. ".json"
-    local results = {} -- results["3"]["51"] = { runs, honey, minutes }
-    pcall(function()
-        if isfile(file) then
-            local saved = http:JSONDecode(readfile(file))
-            if type(saved) == "table" then results = saved end
-        end
-    end)
-
-    local function boostNow()
-        local tile = fieldNameCell[1] and buffsCell[1].Fields[fieldNameCell[1]]
-        if not tile then return 0 end
-        local stacks = tonumber((string.gsub(tile.Text.Text, "x", ""))) or 1
-        return math.clamp(math.floor(stacks), 0, 4)
-    end
-
-    local function blessingLeft()
-        local tile = buffsCell[1].Balloon
-        return tile and tile.Percent.Size.Y.Scale * 60 or 0
-    end
-
-    local function entry(boost, at)
-        local forBoost = results[tostring(boost)]
-        return forBoost and forBoost[tostring(at)]
+    local function settings() return o.config[1].pathpatterns end
+    local function choice(name)
+        local collect = settings().collect
+        return type(collect) == "table" and collect[name] == true
     end
 
-    local function best(boost)
-        local bestAt, bestRate, finished = nil, -1, true
-        for _, at in ipairs(TEST_TIMES) do
-            local e = entry(boost, at)
-            if not e or e.runs < RUNS_NEEDED then finished = false end
-            if e and e.minutes > 0 and e.honey / e.minutes > bestRate then
-                bestAt, bestRate = at, e.honey / e.minutes
+    ------------------------------------------------ path in world space
+    local function toWorld(zone, view, x, y)
+        local sizeX, sizeZ = zone.Size.X, zone.Size.Z
+        if view == "turned" then return (0.5 - y) * sizeX, (x - 0.5) * sizeZ end
+        return (x - 0.5) * sizeX, (y - 0.5) * sizeZ
+    end
+
+    local function platePoints(zone, info, pattern, side, out)
+        local wide = info.view == "turned" and zone.Size.Z or zone.Size.X
+        local tall = info.view == "turned" and zone.Size.X or zone.Size.Z
+        local list = {}
+        for _, spot in ipairs(pattern.plates) do
+            local cx, cy = spot[1] + out, spot[2] + out
+            for turn = 0, 7 do
+                local a = math.rad(turn * 45)
+                local ax, ay = math.cos(a) * side, math.sin(a) * side
+                for _, p in ipairs({ { 0, 0 }, { ax, ay }, { ax - ay, ay + ax }, { -ay, ax } }) do
+                    table.insert(list, { (cx + p[1]) / wide, (cy + p[2]) / tall })
+                end
             end
         end
-        return bestAt, bestRate, finished
+        return list
     end
 
-    local picked = {} -- time being used for each boost during this blessing
-    local function chooseTest(boost)
-        local bestAt, _, finished = best(boost)
-        if finished then return bestAt end
-        local choice, fewest = nil, math.huge
-        for _, at in ipairs(TEST_TIMES) do
-            local e = entry(boost, at)
-            local runs = e and e.runs or 0
-            if runs < fewest then choice, fewest = at, runs end
+    local built = {}
+    local function build(info, patternName)
+        local pattern = info.patterns[patternName]
+        local zone = workspace.FlowerZones:FindFirstChild(info.name)
+        if not pattern or not zone then return nil end
+        local cfg = settings()
+        local id = info.name .. "|" .. patternName
+        if pattern.plates then id = id .. "|" .. cfg.platesize .. "|" .. cfg.plateout end
+        if built[id] then return built[id] end
+
+        local path = { id = id, points = {}, nogo = {}, face = pattern.face, alwaysCombo = pattern.alwaysCombo, center = zone.Position }
+        local hx, hz = zone.Size.X / 2 - EDGE, zone.Size.Z / 2 - EDGE
+        local source = pattern.plates and platePoints(zone, info, pattern, cfg.platesize, cfg.plateout) or pattern.points
+        for i, p in ipairs(source) do
+            local dx, dz = toWorld(zone, info.view, p[1], p[2])
+            path.points[i] = Vector3.new(
+                zone.Position.X + math.clamp(dx, -hx, hx), zone.Position.Y, zone.Position.Z + math.clamp(dz, -hz, hz))
         end
-        return choice
-    end
-
-    local function timeFor(boost)
-        local config = configCell[1].convertboost
-        if config.auto then
-            picked[boost] = picked[boost] or chooseTest(boost)
-            return picked[boost]
+        path.hubs = {} -- the middle of each plate, used to point the tool outward
+        for first = 1, pattern.plates and #path.points or 0, 32 do
+            table.insert(path.hubs, path.points[first])
         end
-        return config[KEYS[boost]]
-    end
-    AtlasConvertState.get = function() return timeFor(boostNow()) end
-
-    local function short(n)
-        for _, unit in ipairs({ { 1e15, "Qd" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
-            if n >= unit[1] then return string.format("%.2f%s", n / unit[1], unit[2]) end
+        for _, r in ipairs(pattern.nogo or {}) do
+            local ax, az = toWorld(zone, info.view, r[1], r[2])
+            local bx, bz = toWorld(zone, info.view, r[3], r[4])
+            table.insert(path.nogo, {
+                minX = zone.Position.X + math.min(ax, bx), maxX = zone.Position.X + math.max(ax, bx),
+                minZ = zone.Position.Z + math.min(az, bz), maxZ = zone.Position.Z + math.max(az, bz),
+            })
         end
-        return tostring(math.floor(n))
+        built[id] = path
+        return path
     end
 
-    -- One run = from one blessing refresh to the next, trip and converting included
-    local run
-    local function startRun(honey)
-        run = { start = os.clock(), honey = honey, last = honey, ticks = 0, boosts = {}, clean = true }
-        picked = {}
+    local function current()
+        local info = fields[o.name[1]]
+        local cfg = settings()
+        if not info or not cfg or not cfg["use" .. info.key] then return nil end
+        return build(info, cfg[info.key])
     end
 
-    local function finishRun(honey)
-        if not run or not run.clean then return end
-        local minutes = (os.clock() - run.start) / 60
-        for boost, ticks in pairs(run.boosts) do
-            local at = picked[boost]
-            -- only count it if the boost stayed the same for nearly all of it
-            if at and ticks >= run.ticks * 0.8 and minutes >= 1 and minutes <= 40 then
-                local b, a = tostring(boost), tostring(at)
-                results[b] = results[b] or {}
-                local e = results[b][a] or { runs = 0, honey = 0, minutes = 0 }
-                e.runs, e.honey, e.minutes = e.runs + 1, e.honey + (honey - run.honey), e.minutes + minutes
-                results[b][a] = e
-                pcall(function() writefile(file, http:JSONEncode(results)) end)
+    -- Distance from a spot to the path, and the point that closest part of the path leads to
+    local function pathDistance(path, x, z)
+        local best, nextIndex = math.huge, 1
+        local points = path.points
+        for i = 1, #points do
+            local j = i % #points + 1
+            local a, b = points[i], points[j]
+            local vx, vz = b.X - a.X, b.Z - a.Z
+            local len = vx * vx + vz * vz
+            local t = len > 0 and math.clamp(((x - a.X) * vx + (z - a.Z) * vz) / len, 0, 1) or 0
+            local ex, ez = x - (a.X + vx * t), z - (a.Z + vz * t)
+            local d = math.sqrt(ex * ex + ez * ez)
+            if d < best then best, nextIndex = d, j end
+        end
+        return best, nextIndex
+    end
+
+    -- True if walking straight from a to b never leaves the path's corridor (stops it cutting corners)
+    local function straightOk(path, a, b, limit)
+        for i = 1, 5 do
+            local t = i / 6
+            if pathDistance(path, a.X + (b.X - a.X) * t, a.Z + (b.Z - a.Z) * t) > limit then return false end
+        end
+        return true
+    end
+
+    ------------------------------------------------ what the collector is allowed to see
+    local BUCKETS = {
+        showers = "Star Showers",
+        coconuts = "Coconuts",
+        combococonuts = "Combo Coconuts",
+        dupedtokens = "Digital Tokens",
+        dupedbear = "Digital Tokens",
+        dupedsmiley = "Digital Tokens",
+        fuzzbombs = "Fuzz Bombs",
+        petals = "Petals",
+        tokens = "tokens",
+        tokenlink = "tokens",
+    }
+    local TOGGLES = {
+        farmshowers = "Star Showers",
+        farmcoconuts = "Coconuts",
+        farmcombococonuts = "Combo Coconuts",
+        farmdupedtokens = "Digital Tokens",
+        farmfuzzbombs = "Fuzz Bombs",
+        farmpetals = "Petals",
+        farmprecise = "Precise",
+        farmprecisemark = "Precise",
+        farmblooms = "never", farmleaves = "never", farmclouds = "never", farmfires = "never",
+        farmtriangulate = "never", farmpuppyball = "never", autoxflame = "never", autoscorchingstar = "never",
+    }
+
+    local function spotOf(key)
+        local kind = type(key)
+        if kind == "table" then return key.Position end
+        if kind == "number" or kind == "string" or kind == "boolean" then return nil end
+        local ok, position = pcall(function()
+            if key:IsA("Model") then
+                local part = key:FindFirstChild("Plane") or key.PrimaryPart
+                return part and part.Position
+            end
+            return key.Position
+        end)
+        return ok and position or nil
+    end
+
+    local function isPriority(token)
+        local ok, id = pcall(function() return token.FrontDecal.Texture:match("%d+") end)
+        local wanted = o.tokenIds[1].autofarm
+        return ok and id and wanted and wanted[id] == true
+    end
+
+    local active -- the path being walked right now
+    local function allowed(bucket, key)
+        local position = spotOf(key)
+        if not position then return false end
+        if bucket == "combococonuts" and active.alwaysCombo then return true end -- alts: anywhere in the field
+        local cfg = settings()
+        if pathDistance(active, position.X, position.Z) > cfg.leash then return false end
+        if cfg.nogo then
+            for _, r in ipairs(active.nogo) do
+                if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
+                    return false
+                end
             end
         end
+        local me = o.root().Position
+        if not straightOk(active, me, position, cfg.leash) then return false end
+        if BUCKETS[bucket] == "tokens" then
+            local dx, dz = position.X - me.X, position.Z - me.Z
+            if dx * dx + dz * dz > cfg.reach * cfg.reach then return false end
+            if not choice("All Tokens") and not isPriority(key) then return false end
+        end
+        return true
     end
 
-    folder.AddButton("Reset Test Results", function()
-        results, picked, run = {}, {}, nil
-        pcall(function() writefile(file, "{}") end)
-    end)
+    local seenState = setmetatable({}, {
+        __index = function(_, bucket)
+            local real = o.state[1][bucket]
+            local kind = BUCKETS[bucket]
+            if not kind or not active or type(real) ~= "table" then return real end
+            local out = {}
+            if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo) or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
+                for key, value in pairs(real) do
+                    if allowed(bucket, key) then out[key] = value end
+                end
+            end
+            return out
+        end,
+        __newindex = function(_, key, value) o.state[1][key] = value end,
+    })
+    local seenFarm = setmetatable({}, {
+        __index = function(_, key)
+            local kind = TOGGLES[key]
+            if key == "farmcombococonuts" and active and active.alwaysCombo then return true end
+            if key == "comboamount" and active and active.alwaysCombo then return 0 end -- no combo limit for alts
+            if kind then return choice(kind) end
+            return o.config[1].autofarm[key]
+        end,
+    })
+    local seenConfig = setmetatable({}, {
+        __index = function(_, key)
+            if key == "autofarm" then return seenFarm end
+            return o.config[1][key]
+        end,
+    })
+    local collect = o.makeCollector({ seenConfig }, { seenState })
+
+    ------------------------------------------------ facing
+    local busyUntil, gyro, look = 0, nil, nil
+    -- Returns the spot to face from or toward, and 1 (toward it) or -1 (away from it)
+    local function faceSpot(path, position)
+        local mode = settings().face
+        if mode == "Off" then return nil end
+        if mode == "Toward Field Center" then return path.center, 1 end
+        if mode == "Away From Field Center" then return path.center, -1 end
+        if mode ~= "Out From Plate" then
+            if path.face then return path.center, 1 end
+            return nil
+        end
+        local hub, best = path.center, math.huge
+        for _, h in ipairs(path.hubs) do
+            local d = (h.X - position.X) ^ 2 + (h.Z - position.Z) ^ 2
+            if d < best then hub, best = h, d end
+        end
+        return hub, -1
+    end
+    local function stopFacing()
+        if gyro then
+            gyro:Destroy()
+            gyro = nil
+            if o.shared[1] then o.shared[1].stopface = nil end
+        end
+        look = nil
+    end
+    local function updateFacing()
+        local path = active
+        local root = path and os.clock() < busyUntil and o.root()
+        if not root then return stopFacing() end
+        local spot, side = faceSpot(path, root.Position)
+        if not spot then return stopFacing() end
+        local dx, dz = (spot.X - root.Position.X) * side, (spot.Z - root.Position.Z) * side
+        if dx * dx + dz * dz > 25 or not look then look = Vector3.new(dx, 0, dz) end -- keep direction when right on the spot
+        if look.X == 0 and look.Z == 0 then return end
+        if not gyro or gyro.Parent ~= root then
+            if gyro then gyro:Destroy() end
+            gyro = Instance.new("BodyGyro")
+            gyro.Name = "AtlasPathGyro"
+            gyro.D = 100
+            gyro.P = 5000
+            gyro.MaxTorque = Vector3.new(0, math.huge, 0)
+            gyro.Parent = root
+        end
+        o.shared[1].stopface = true -- pauses Atlas's own Face Settings while this is on
+        gyro.CFrame = CFrame.new(root.Position, root.Position + look)
+    end
+
+    ------------------------------------------------ show path
+    local drawn, drawnId
+    local function draw()
+        local path = settings().show and current() or nil
+        local id = path and (path.id .. tostring(settings().nogo)) or nil
+        if id == drawnId then return end
+        drawnId = id
+        if drawn then drawn:Destroy() drawn = nil end
+        if not path then return end
+        drawn = Instance.new("Folder")
+        drawn.Name = "AtlasPathView"
+        local function block(size, cframe, color, clear)
+            local part = Instance.new("Part")
+            part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false
+            part.Material = Enum.Material.Neon
+            part.Size, part.CFrame, part.Color, part.Transparency = size, cframe, color, clear
+            part.Parent = drawn
+        end
+        local lift = Vector3.new(0, 2, 0)
+        for i, a in ipairs(path.points) do
+            local b = path.points[i % #path.points + 1]
+            local length = math.sqrt((b.X - a.X) ^ 2 + (b.Z - a.Z) ^ 2)
+            if length > 0.5 then
+                local middle = Vector3.new((a.X + b.X) / 2, a.Y, (a.Z + b.Z) / 2)
+                block(Vector3.new(0.6, 0.3, length), CFrame.new(middle + lift, b + lift), Color3.fromRGB(0, 255, 120), 0.3)
+            end
+        end
+        if settings().nogo then
+            for _, r in ipairs(path.nogo) do
+                block(Vector3.new(r.maxX - r.minX, 0.2, r.maxZ - r.minZ),
+                    CFrame.new((r.minX + r.maxX) / 2, path.center.Y + 1.5, (r.minZ + r.maxZ) / 2), Color3.fromRGB(255, 40, 40), 0.75)
+            end
+        end
+        drawn.Parent = workspace
+    end
+
+    ------------------------------------------------ staying under balloons
+    local myName = game:GetService("Players").LocalPlayer.Name
+    local function myBalloons(path)
+        local list = {}
+        pcall(function()
+            for _, balloon in ipairs(workspace.Balloons.FieldBalloons:GetChildren()) do
+                local owner, body = balloon:FindFirstChild("PlayerName"), balloon:FindFirstChild("BalloonBody")
+                if owner and body and owner.Value == myName then
+                    if pathDistance(path, body.Position.X, body.Position.Z) < settings().leash + 8 then
+                        table.insert(list, body.Position)
+                    end
+                end
+            end
+        end)
+        return list
+    end
+    -- Next point on the path. Mains skip points that aren't under one of your balloons.
+    local function nextPoint(path, index, from)
+        local count = #path.points
+        if path.face and settings().balloons then
+            local balloons = myBalloons(path)
+            for step = 1, #balloons > 0 and count - 1 or 0 do
+                local i = (index + step - 1) % count + 1
+                local p = path.points[i]
+                for _, b in ipairs(balloons) do
+                    if math.abs(b.X - p.X) < 14 and math.abs(b.Z - p.Z) < 14 and straightOk(path, from, p, settings().leash) then
+                        return i
+                    end
+                end
+            end
+        end
+        return index % count + 1
+    end
+
+    ------------------------------------------------ walking
+    local walk = { id = nil, index = 1, last = 0 }
+
+    -- Does one leg of the path. Returns true if a pattern is on for this field.
+    AtlasPath.step = function(context)
+        local path = current()
+        if not path then return false end
+        local root, humanoid = o.root(), o.humanoid()
+        if not root or not humanoid or humanoid.Health <= 0 then return false end
+        active = path
+
+        local off, nextIndex = pathDistance(path, root.Position.X, root.Position.Z)
+        if walk.id ~= path.id or os.clock() - walk.last > 10 or off > settings().leash + 15 then
+            walk.id, walk.index = path.id, nextIndex
+        end
+        local target = path.points[walk.index]
+        local function toTarget()
+            return math.sqrt((target.X - root.Position.X) ^ 2 + (target.Z - root.Position.Z) ^ 2)
+        end
+        local giveUp = toTarget() / math.max(humanoid.WalkSpeed, 8) + 1.5
+        local walked, nextLook, nextMove, collected = 0, 0, 0, 0
+
+        while true do
+            busyUntil = os.clock() + 8
+            root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then break end
+            if toTarget() < 3 or walked > giveUp then
+                walk.index = nextPoint(path, walk.index, root.Position)
+                break
+            end
+            local now = os.clock()
+            if now >= nextLook then
+                local ask = {}
+                for key, value in pairs(context or {}) do ask[key] = value end
+                ask.skipoverlap = true
+                collect(ask)
+                nextLook = os.clock() + 0.12
+                if os.clock() - now > 0.02 then -- it went and got something, so head back to the path
+                    nextMove, collected = 0, collected + 1
+                    if not straightOk(path, root.Position, target, settings().leash) then
+                        local _, nearest = pathDistance(path, root.Position.X, root.Position.Z)
+                        walk.index = nearest
+                        break
+                    end
+                    if collected >= 4 then break end -- let Atlas check converting, quests and so on
+                end
+            end
+            if os.clock() >= nextMove then
+                humanoid:MoveTo(Vector3.new(target.X, root.Position.Y, target.Z))
+                nextMove = os.clock() + 0.5
+            end
+            walked = walked + RunService.Heartbeat:Wait()
+        end
+        walk.last = os.clock()
+        busyUntil = os.clock() + 1
+        return true
+    end
 
     local env = (getgenv and getgenv()) or _G
-    env.AtlasConvertRun = (env.AtlasConvertRun or 0) + 1
-    local runId = env.AtlasConvertRun
+    env.AtlasPathRun = (env.AtlasPathRun or 0) + 1
+    local runId = env.AtlasPathRun
+    AtlasPath.face = updateFacing
     task.spawn(function()
         task.wait(5)
         local atlasGui = _G.atlas
-        local lastLeft
-        while env.AtlasConvertRun == runId and _G.atlas == atlasGui do
-            local ok, err = pcall(function()
-                local config = configCell[1].convertboost
-                local boost, left = boostNow(), blessingLeft()
-                local testing = config.enabled and config.auto
-                if testing then
-                    local honey = player.CoreStats.Honey.Value
-                    if lastLeft and left > lastLeft + 0.5 then
-                        finishRun(honey)
-                        startRun(honey)
-                    end
-                    if run then
-                        if honey < run.last then run.clean = false end -- honey was spent, so don't count it
-                        run.last = honey
-                        run.ticks = run.ticks + 1
-                        run.boosts[boost] = (run.boosts[boost] or 0) + 1
-                    end
-                else
-                    run = nil
-                end
-                lastLeft = left
-
-                if not config.enabled then
-                    label.Text = "Convert By Boost: off"
-                else
-                    label.Text = string.format("%dx boost | converts at %d | blessing %d", boost, timeFor(boost), math.floor(left))
-                end
-                local bestAt, rate, finished = best(boost)
-                resultLabel.Text = bestAt
-                    and string.format("%dx %s: %d (%s/min)", boost, finished and "best" or "best so far", bestAt, short(rate))
-                    or (boost .. "x: not tested")
-            end)
-            if not ok then label.Text = "Error: " .. tostring(err) end
-            task.wait(1)
+        while env.AtlasPathRun == runId and _G.atlas == atlasGui do
+            pcall(updateFacing)
+            pcall(draw)
+            RunService.Heartbeat:Wait()
         end
+        pcall(stopFacing)
+        if drawn then drawn:Destroy() end
     end)
 end
--- ===== End Convert By Boost =====
+
+AtlasPathMenu = function(folder, configCell)
+    local cfg = configCell[1].pathpatterns
+    if type(cfg.collect) ~= "table" then
+        cfg.collect = { ["All Tokens"] = true, ["Star Showers"] = true, Coconuts = true, ["Combo Coconuts"] = true, ["Digital Tokens"] = true }
+    end
+    local labels = { pine = "Pine Tree", bamboo = "Bamboo", blue = "Blue Flower", pepper = "Pepper" }
+    for _, info in ipairs(AtlasPathFields) do
+        local names = {}
+        for name in pairs(info.patterns) do table.insert(names, name) end
+        table.sort(names)
+        folder.AddSwitch("Use Pattern In " .. labels[info.key], nil, "pathpatterns", "use" .. info.key)
+        folder.AddDropdown(labels[info.key] .. " Pattern", names, nil, nil, "pathpatterns", info.key)
+    end
+    folder.AddDropdown("Collect", {
+        "All Tokens", "Priority Tokens", "Star Showers", "Coconuts", "Combo Coconuts",
+        "Digital Tokens", "Precise", "Fuzz Bombs", "Petals",
+    }, nil, nil, "pathpatterns", "collect", { Multiple = true })
+    folder.AddSlider("Max Studs Off Path", nil, 3, 60, "pathpatterns", "leash")
+    folder.AddSlider("Token Reach (studs)", nil, 5, 60, "pathpatterns", "reach")
+    folder.AddSlider("Plate Size (studs)", nil, 6, 24, "pathpatterns", "platesize")
+    folder.AddSlider("Plate Move Out (studs)", nil, 0, 40, "pathpatterns", "plateout")
+    folder.AddDropdown("Face", {
+        "Auto (Mains Only)", "Out From Plate", "Toward Field Center", "Away From Field Center", "Off",
+    }, nil, nil, "pathpatterns", "face")
+    folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
+    folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
+    folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
+end
+-- ===== End My Patterns =====
 
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
@@ -74921,7 +75223,12 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
-        _C[221][1].convertboost = { enabled = false, auto = false, none = 46, x1 = 48, x2 = 50, x3 = 52, x4 = 55 }
+        _C[221][1].pathpatterns = {
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, show = false, face = "Auto (Mains Only)",
+            platesize = 12, plateout = 4,
+            usepine = false, usebamboo = false, useblue = false, usepepper = false,
+            pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
+        }
         _C[7][1] = {
             convertHoney = true,
             convertHoneyAt = 100,
@@ -135547,6 +135854,14 @@ AtlasBSS_Main = function(...)
         _R[373] = Helper_Token_4812({ { _R[358] }, { _R[371] }, { _R[359] }, { _R[365] }, { _R[363] }, { _R[367] }, { _R[366] }, { _R[360] }, { _R[370] }, { _R[369] }, _C[372] })
         _C[372][1] = bit32.bxor(_C[372][1], bit32.bor(268452882 - 4257141995, 0))
         _R[374] = fn_6929({ { _R[373] }, _C[353], { _R[272] }, _C[221], { _R[231] }, { _R[251] }, { _R[225] } })
+        AtlasPathSetup({
+            config = _C[221], state = _C[274], shared = _C[223], name = _C[266], tokenIds = { _R[355] },
+            root = _R[224], humanoid = _R[225],
+            makeCollector = function(configCell, stateCell)
+                local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
+                return Helper_Token_4812({ { picker }, { _R[371] }, { _R[359] }, { _R[365] }, { _R[363] }, { _R[367] }, { _R[366] }, { _R[360] }, { _R[370] }, { _R[369] }, _C[372] })
+            end,
+        })
         _C[375][1] = bit32.bor(16632241 - 3786293189, 0)
         _R[376] = Crypto_Top_Left_1110({ _C[267], { _R[356] }, _C[221], _C[265], { _R[224] }, { _R[225] }, { _R[301] }, _C[375] })
         _C[7][1] = 16632241 + 2956651409
@@ -138023,7 +138338,7 @@ AtlasBSS_Main = function(...)
                     _C[8][1] = __imul32(_C[11][1], _C[8][1])
                     _R[27] = _C[7][1]("Boosters")
                     AtlasAutoGlitter(_C[23][1].AddFolder("Auto Glitter"), _C[221], _C[235], _C[222])
-                    AtlasConvertByBoost(_R[263].farming.AddFolder("Convert By Boost"), _C[221], _C[319], _C[266])
+                    AtlasPathMenu(_R[263].farming.AddFolder("My Patterns"), _C[221])
                     _C[7][1] = _C[23][1].AddFolder
                     _R[28] = _C[7][1]("Dispensers")
                     _C[7][1] = _C[23][1].AddFolder
