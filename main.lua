@@ -76644,6 +76644,14 @@ AtlasRedSetup = function(o)
         for token in pairs(o.state[1].tokens or {}) do if BOOST[tokenId(token)] then boosts = boosts + 1 end end
         return (count.star or 0) + boosts >= 30
     end
+    -- Precision: until it's x10 nothing matters more. After that it only has to stay above 20 seconds.
+    -- "now" = the next set has to be all 3, "soon" = if it fits
+    AtlasRed.needPrecision = function(b)
+        if b.precision < 10 then return "now" end
+        local gap = math.clamp((AtlasRed.targetGap or 5) * 1.5, 5, 15) -- how long the next set may take
+        if b.precisionLeft < 20 + gap then return "now" end
+        return b.precisionLeft < 28 + gap and "soon" or nil
+    end
     AtlasRed.decide = function(g, from, speed, b, bag, held)
         local now, first = os.clock(), math.huge
         local markTarget, otherTouched = nil, false
@@ -76659,7 +76667,8 @@ AtlasRedSetup = function(o)
         if markTarget and not markTarget.touched then only, way = purpleOnly(g, markTarget, from) end
         if markTarget and not markTarget.touched then markTarget.stand = only end
         local canMark = only and not otherTouched and math.max(0, way - 3) / speed < (markTarget.ends or g.ends) - now - 0.3
-        local middle = b.star and xMiddle()
+        local precision = AtlasRed.needPrecision(b)
+        local middle = b.star and precision ~= "now" and xMiddle()
         if middle then -- flames that go out while it's away are lost Dark Heat and a smaller star
             local n, left = 0, 0
             for spot, f in pairs(fires) do if flat(spot, middle) <= 18 and f.ends > now then n, left = n + 1, left + f.ends - now end end
@@ -76673,13 +76682,14 @@ AtlasRedSetup = function(o)
             end
         end
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
-        -- Precise Marks always come first. All 3 only when 3 of them are up and fresh, so they never run out for it.
+        -- With Precision fine, Precise Marks come first. All 3 only when 3 of them are up and fresh, so they never run out for it.
+        if precision == "now" and canFull then return "full" end
         local fresh = held >= 3
         if fresh and canFull then
             if b.star then return "full" end
             -- outside a star all 3 are only for Precision, and they pick up every token: not while X-Flame is being saved
             local x, star = settings().xflame and count.xflame or 0, count.star or 0
-            if (b.precision < 10 or b.precisionLeft < 25) and (x < 16 or star < 8 or AtlasRed.startsStar()) then return "full" end
+            if precision and (x < 16 or star < 8 or AtlasRed.startsStar()) then return "full" end
         end
         if canMark then return "mark" end
         if waiting then return "wait" end
@@ -76791,7 +76801,7 @@ AtlasRedSetup = function(o)
         local go = time(from, smiley.stand) + 1.15
         local limit = math.min(smiley.ends - now, starLeft + 0.5) - 1.4 -- everything has to be done by then
         local left = limit + 1.4
-        local calm = AtlasRed.preciseMarks(11) >= 3 or left < 6 -- enough marks up to skip a set of targets
+        local calm = (AtlasRed.preciseMarks(11) >= 3 or left < 6) and AtlasRed.needPrecision(b) ~= "now" -- enough marks up to skip a set of targets
         -- 1. bear morph first, it lasts longest
         if b.morphLeft < 5 then
             local bear, t = soonest(bears, limit)
@@ -77013,7 +77023,7 @@ AtlasRedSetup = function(o)
                         for _, t in ipairs(g.list) do
                             if not t.mark and t.touched then -- stepped on the wrong one, so there's no mark in it anymore
                                 local _, need = fullRoute(g, root.Position, speed)
-                                g.plan = held >= 3 and need < g.ends - os.clock() - 0.3 and "full" or "leave"
+                                g.plan = (held >= 3 or AtlasRed.needPrecision(b) == "now") and need < g.ends - os.clock() - 0.3 and "full" or "leave"
                             end
                         end
                     end
@@ -77062,7 +77072,7 @@ AtlasRedSetup = function(o)
                     if route[1] and (route[1].ends or group.ends) - os.clock() > LATE then
                         aim, group.last = route[1].spot, route[1].spot
                     end
-                    if aim or circle then doing = "All 3 targets" end
+                    if aim or circle then doing = b.precision < 10 and "Building Precision (x" .. b.precision .. ")" or AtlasRed.needPrecision(b) == "now" and "Refreshing Precision" or "All 3 targets" end
                 end
             end
 
@@ -77092,7 +77102,7 @@ AtlasRedSetup = function(o)
             end
             if b.star then prepSince = nil end
             local home = pickSpot(root, b, mode)
-            if not aim and not circle and (b.star or plan) and held < 3 then
+            if not aim and not circle and ((b.star or plan) and held < 3 or AtlasRed.needPrecision(b) == "now") then
                 local best, bestDistance
                 for token in pairs(o.state[1].tokens or {}) do
                     local id = tokenId(token)
@@ -77259,9 +77269,20 @@ AtlasRedScorch = function()
         if not t.on then
             -- loaded in the middle of a star: that one can't be measured
             t.on, t.at, t.from, t.size, t.full, t.looks, t.smileys, t.whole = true, now, honey, 0, 0, 0, AtlasRed.stats.smiley, t.seen
+            local c, s = AtlasRed.data.count, AtlasRed.stats
+            t.log = { x0 = c.xflame, xs = {}, xAt = AtlasRed.xAt, purple = s.mark, full = s.full, missed = s.leave, smiles = {}, dark = 0, darkMax = 0, heat = 0, lost = 0, precision = b.precision, sizes = {} }
         end
         t.size, t.looks, t.ended = math.max(t.size, b.stacks or 0), t.looks + 1, nil
         if (b.inPrecise or 0) >= 3 then t.full = t.full + 1 end
+        local g, age = t.log, math.floor(now - t.at)
+        g.dark, g.darkMax = g.dark + (b.darkHeat or 0), math.max(g.darkMax, b.darkHeat or 0)
+        if b.heat < g.heat - 0.35 then g.lost = g.lost + 1 end -- Flame Heat used up
+        g.heat = b.heat
+        if AtlasRed.xAt ~= g.xAt then g.xAt = AtlasRed.xAt table.insert(g.xs, age .. "s") end
+        for _, mark in ipairs({ 10, 20, 30, 40 }) do if age >= mark and not g.sizes[mark / 10] then g.sizes[mark / 10] = b.stacks or 0 end end
+        if AtlasRed.stats.smiley - t.smileys > #g.smiles then
+            table.insert(g.smiles, string.format("%ds [Pmarks x%d, %s]", age, b.inPrecise or 0, (AtlasRed.lineText or ""):gsub("Line%-up: ", "")))
+        end
     elseif t.on then
         t.ended = t.ended or now
         if now - t.ended > 1.5 then -- the bag is turned into honey when it ends
@@ -77271,6 +77292,16 @@ AtlasRedScorch = function()
                 t.n, t.best = t.n + 1, math.max(t.best, made)
                 t.last = string.format("Last scorch: %s honey, size x%d, 3 Pmarks %d%% of it, %d Smileys | best %s", AtlasRedShort(made), t.size,
                     math.floor(t.full / math.max(t.looks, 1) * 100 + 0.5), AtlasRed.stats.smiley - t.smileys, AtlasRedShort(t.best))
+                -- one block per scorch, in the executor's workspace folder
+                pcall(function()
+                    local g, s = t.log, AtlasRed.stats
+                    local text = string.format("%s | %s honey | size x%d (at 10/20/30/40s: %s) | 3 Pmarks on you %d%% | Precision x%d at start | X-Flame %s/25 at start, went off at %s | Dark Heat avg %d, best %d | Flame Heat lost %d times | targets: %d purple, %d all 3, %d missed | Smileys: %s\n",
+                        os.date("%m/%d %H:%M"), AtlasRedShort(made), t.size, table.concat(g.sizes, "/"), math.floor(t.full / math.max(t.looks, 1) * 100 + 0.5), g.precision, tostring(g.x0 or "-"),
+                        #g.xs > 0 and table.concat(g.xs, ", ") or "never", math.floor(g.dark / math.max(t.looks, 1) + 0.5), g.darkMax, g.lost, s.mark - g.purple, s.full - g.full, s.leave - g.missed,
+                        #g.smiles > 0 and table.concat(g.smiles, "; ") or "none")
+                    if appendfile and isfile and isfile("RedMainScorches.txt") then appendfile("RedMainScorches.txt", text)
+                    elseif writefile then writefile("RedMainScorches.txt", text) end
+                end)
             end
         end
     end
