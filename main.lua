@@ -74390,7 +74390,8 @@ AtlasPathSetup = function(o)
         if pattern.plates then id = id .. "|" .. cfg.platesize .. "|" .. cfg.plateout .. tostring(cfg.platesecond) end
         if built[id] then return built[id] end
 
-        local path = { id = id, points = {}, nogo = {}, face = pattern.face, alwaysCombo = pattern.alwaysCombo, center = zone.Position }
+        local path = { id = id, points = {}, nogo = {}, face = pattern.face, alwaysCombo = pattern.alwaysCombo, center = zone.Position,
+            halfX = zone.Size.X / 2, halfZ = zone.Size.Z / 2 }
         local hx, hz = zone.Size.X / 2 - EDGE, zone.Size.Z / 2 - EDGE
         local source = pattern.plates and platePoints(zone, info, pattern, cfg.platesize, cfg.plateout, cfg.platesecond) or pattern.points
         for i, p in ipairs(source) do
@@ -74456,7 +74457,6 @@ AtlasPathSetup = function(o)
     local BUCKETS = {
         showers = "timed", -- showers and coconuts are handled below so it never stands waiting for them
         coconuts = "timed",
-        puppyball = "Puppy Ball",
         combococonuts = "Combo Coconuts",
         dupedtokens = "Digital Tokens",
         dupedbear = "Digital Tokens",
@@ -74475,6 +74475,7 @@ AtlasPathSetup = function(o)
         farmprecise = "Precise",
         farmprecisemark = "Precise",
         farmblooms = "never", farmleaves = "never", farmclouds = "never", farmfires = "never",
+        farmpuppyball = "never", -- chased separately below
         farmtriangulate = "never", autoxflame = "never", autoscorchingstar = "never",
     }
 
@@ -74517,8 +74518,7 @@ AtlasPathSetup = function(o)
         end
         if bucket == "combococonuts" and active.alwaysCombo then return true end -- alts: anywhere in the field
         local cfg = settings()
-        local ball = bucket == "puppyball" -- mains chase the ball anywhere but the X areas
-        if not ball and pathDistance(active, position.X, position.Z) > cfg.leash then return false end
+        if pathDistance(active, position.X, position.Z) > cfg.leash then return false end
         if cfg.nogo then
             for _, r in ipairs(active.nogo) do
                 if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
@@ -74527,9 +74527,9 @@ AtlasPathSetup = function(o)
             end
         end
         local me = o.root().Position
-        if not ball and not straightOk(active, me, position, cfg.leash) then return false end
+        if not straightOk(active, me, position, cfg.leash) then return false end
         -- Alts keep moving forward. Things behind them get picked up when the loop comes back around.
-        if heading and not ball then
+        if heading then
             local hx, hz = heading.X - me.X, heading.Z - me.Z
             local length = math.sqrt(hx * hx + hz * hz)
             local ahead = length > 1 and ((position.X - me.X) * hx + (position.Z - me.Z) * hz) / length or 0
@@ -74558,7 +74558,7 @@ AtlasPathSetup = function(o)
             if not kind or not active or type(real) ~= "table" then return real end
             local out = {}
             if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo)
-                or (bucket == "puppyball" and active.face and settings().puppy) or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
+                or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
                 for key, value in pairs(real) do
                     if allowed(bucket, key, value) then out[key] = value end
                 end
@@ -74571,7 +74571,6 @@ AtlasPathSetup = function(o)
         __index = function(_, key)
             local kind = TOGGLES[key]
             if key == "farmcombococonuts" and active and active.alwaysCombo then return true end
-            if key == "farmpuppyball" then return active ~= nil and active.face == true and settings().puppy == true end
             if key == "comboamount" and active and active.alwaysCombo then return 0 end -- no combo limit for alts
             if kind then return choice(kind) end
             return o.config[1].autofarm[key]
@@ -74762,6 +74761,78 @@ AtlasPathSetup = function(o)
         return index
     end
 
+    ------------------------------------------------ playing with the puppy ball (mains)
+    -- Finds the ball itself, so it doesn't matter if Atlas's own "Farm Puppy Ball" switch is on.
+    local balls, ballWait = {}, 0
+    local function noticeBall(thing)
+        if thing.Name == "TennisBall" or thing.Name == "ReindeerBall" then balls[thing] = true end
+    end
+    pcall(function()
+        for _, thing in ipairs(workspace:GetChildren()) do noticeBall(thing) end
+    end)
+    local env = (getgenv and getgenv()) or _G
+    pcall(function()
+        if env.AtlasPathBalls then env.AtlasPathBalls:Disconnect() end -- from an earlier run
+    end)
+    pcall(function() env.AtlasPathBalls = workspace.DescendantAdded:Connect(noticeBall) end)
+
+    local function ballSpot(ball)
+        local ok, position = pcall(function()
+            if ball:IsA("Model") then return ball:GetPivot().Position end
+            return ball.Position
+        end)
+        return ok and position or nil
+    end
+    -- The closest ball in this field that isn't in an X area
+    local function findBall(path, root)
+        if not path.face or not settings().puppy or os.clock() < ballWait then return nil end
+        local best, bestSpot, bestDistance = nil, nil, math.huge
+        for ball in pairs(balls) do
+            local spot = ball.Parent and ballSpot(ball)
+            if not ball.Parent then
+                balls[ball] = nil
+            elseif spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ then
+                local fine = true
+                for _, r in ipairs(settings().nogo and path.nogo or {}) do
+                    if spot.X >= r.minX and spot.X <= r.maxX and spot.Z >= r.minZ and spot.Z <= r.maxZ then fine = false end
+                end
+                local d = (spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2
+                if fine and d < bestDistance then best, bestSpot, bestDistance = ball, spot, d end
+            end
+        end
+        return best, bestSpot
+    end
+    -- Run into the ball, aiming a little ahead of it while it rolls
+    local function chaseBall(path)
+        local started, last, lastTime, closest = os.clock(), nil, 0, math.huge
+        while os.clock() - started < 4 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            local ball, spot = findBall(path, root)
+            if not ball then return end
+            local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+            closest = math.min(closest, away)
+            if away < 1.5 or (closest < 4 and away > closest + 3) then -- kicked it
+                ballWait = os.clock() + 0.5
+                return
+            end
+            local aimX, aimZ = spot.X, spot.Z
+            if last and last.ball == ball and os.clock() > lastTime then
+                local ahead = math.min(away / math.max(humanoid.WalkSpeed, 8), 0.5) / (os.clock() - lastTime)
+                local moveX, moveZ = (spot.X - last.spot.X) * ahead, (spot.Z - last.spot.Z) * ahead
+                if moveX * moveX + moveZ * moveZ < 900 then aimX, aimZ = aimX + moveX, aimZ + moveZ end
+            end
+            for _, r in ipairs(settings().nogo and path.nogo or {}) do -- rolling into an X area: wait for it to come back
+                if aimX >= r.minX and aimX <= r.maxX and aimZ >= r.minZ and aimZ <= r.maxZ then aimX, aimZ = spot.X, spot.Z end
+            end
+            last, lastTime = { ball = ball, spot = spot }, os.clock()
+            busyUntil = os.clock() + 8
+            humanoid:MoveTo(Vector3.new(aimX, root.Position.Y, aimZ))
+            RunService.Heartbeat:Wait()
+        end
+        ballWait = os.clock() + 1.5 -- couldn't reach it, go back to the pattern for a bit
+    end
+
     local walk = { id = nil, index = 1, last = 0 }
 
     -- While Atlas waits on something (like a digital token charging), move in a small circle on that spot
@@ -74865,14 +74936,20 @@ AtlasPathSetup = function(o)
             if os.clock() - began > 4 then break end
 
             local now, leftAt = os.clock(), root.Position
-            if now >= nextLook and now >= noPickupUntil then
+            if findBall(path, root) then
+                chaseBall(path)
+                root, humanoid = o.root(), o.humanoid()
+                if not root or not humanoid then break end
+                cameBack(leftAt)
+                stuckAt, stuckTime = root.Position, os.clock()
+            elseif now >= nextLook and now >= noPickupUntil then
                 nextLook = now + 0.1
                 local key, spot, land
                 if not comboReady(path) then key, spot, land = nextFalling(root, speed) end
                 if key then
                     while os.clock() < land + 0.1 do
                         root, humanoid = o.root(), o.humanoid()
-                        if not root or not humanoid or humanoid.Health <= 0 then break end
+                        if not root or not humanoid or humanoid.Health <= 0 or findBall(path, root) then break end
                         busyUntil = os.clock() + 8
                         local aim = spot
                         if flat(spot) < 2.5 then aim = around(spot, root.Position) end -- there already: circle instead of standing
@@ -74912,7 +74989,7 @@ AtlasPathSetup = function(o)
                                 table.insert(blocked, { x = goal.X, z = goal.Z, till = os.clock() + 20 })
                             end
                         end
-                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or (not combo and nextFalling(at, speed)) then
+                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or (not combo and nextFalling(at, speed)) then
                             if not done then task.cancel(thread) end
                             if not path.face and not blockedNow then noDigitalUntil = os.clock() + 4 end
                             nextLook = 0
@@ -74943,7 +75020,6 @@ AtlasPathSetup = function(o)
         return true
     end
 
-    local env = (getgenv and getgenv()) or _G
     env.AtlasPathRun = (env.AtlasPathRun or 0) + 1
     local runId = env.AtlasPathRun
     AtlasPath.face, AtlasPath.current = updateFacing, current
