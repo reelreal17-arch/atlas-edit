@@ -76801,7 +76801,7 @@ AtlasRedSetup = function(o)
         local go = time(from, smiley.stand) + 1.15
         local limit = math.min(smiley.ends - now, starLeft + 0.5) - 1.4 -- everything has to be done by then
         local left = limit + 1.4
-        local calm = (AtlasRed.preciseMarks(11) >= 3 or left < 6) and AtlasRed.needPrecision(b) ~= "now" -- enough marks up to skip a set of targets
+        local calm = (AtlasRed.preciseMarks(11) >= 3 or left < 9) and AtlasRed.needPrecision(b) ~= "now" -- enough marks up to skip a set of targets
         -- 1. bear morph first, it lasts longest
         if b.morphLeft < 5 then
             local bear, t = soonest(bears, limit)
@@ -76838,7 +76838,14 @@ AtlasRedSetup = function(o)
         local ends = math.min(left, b.morph and not soonest(bears, limit) and b.starAge >= 12 and b.morphLeft or 99)
         local pink, t = nil, nil
         if pinkLeft < go + 0.3 then pink, t = nextPink(limit) end
-        if ends - go < 1.3 + (pink and t + 0.3 or 0) then
+        -- Bear, Inspire and Pink are nice to have, not a must. If it gets here there's no bear or Inspire left to fetch,
+        -- so with a decent star there's nothing to wait for.
+        local waitingFor = false
+        if b.inspire == 0 then
+            for _, d in ipairs(inspires) do if not d.token and d.ends > now + 1.5 and time(d.spot, smiley.stand) < 3.4 then waitingFor = true end end
+        end
+        local enough = not waitingFor and (b.big or b.starAge >= 20 or b.starAge >= 12 and (b.morph or b.inspire > 0))
+        if enough or ends - go < 1.3 + (pink and t + 0.3 or 0) then
             if pink and t + time(pink.spot, smiley.stand) + 1.3 < left then pink.rush = true return pink end
             smiley.rush = true
             return smiley
