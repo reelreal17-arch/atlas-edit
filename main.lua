@@ -74469,6 +74469,21 @@ AtlasPathFields = {
     } },
 }
 
+-- Tokens a main can go for. The ones with true are ticked to begin with.
+AtlasPathMainTokens = {
+    { "Inflate Balloon", true, "8083436978" }, { "Inspire", true, "2000457501" }, { "Token Link", true, "1629547638" },
+    { "Bear Morph", true, "1472425802", "1472580249", "1472532912", "2032949183", "1472491940", "1489734171", "1837410537" },
+    { "Haste", true, "65867881" }, { "Tornado", true, "3582519526" }, { "Melody", true, "253828517" },
+    { "Summon Frog", true, "4528414666" }, { "Smiley", true, "5877939956" },
+    { "Focus", false, "1629649299" }, { "Baby Love", false, "1472256444" }, { "Blue Boost", false, "1442863423" },
+    { "Surprise Party", false, "8083943936" }, { "Pollen Mark", false, "2499540966" }, { "Honey Mark", false, "2499514197" },
+    { "Mark Surge", false, "4528379338" }, { "Festive Gift", false, "1874564120" },
+}
+AtlasPathMainIds = {}
+for _, token in ipairs(AtlasPathMainTokens) do
+    for i = 3, #token do AtlasPathMainIds[token[i]] = token[1] end
+end
+
 AtlasPath = { step = nil }
 
 -- Something is in the way: walk around it, first one side, then the other side and further. No jumping in a field.
@@ -74688,14 +74703,21 @@ AtlasPathSetup = function(o)
         return icon, icon:match("%d+")
     end
     local HONEY = "1472135114"
-    -- Atlas's own "Priority Tokens" list, plus Token Link
+    local active -- the path being walked right now
+    -- Mains have their own list ("Main Tokens" in My Patterns), for normal and duped tokens
+    local function onMainList(id)
+        local list = settings().maintokens
+        local name = id and AtlasPathMainIds[id]
+        return name ~= nil and type(list) == "table" and list[name] == true
+    end
+    -- Alts: Atlas's own "Priority Tokens" list, plus Token Link
     local function isPriority(token)
         local _, id = iconOf(token)
+        if active and active.face then return onMainList(id) end
         local wanted = o.tokenIds[1].autofarm
         return id ~= nil and id ~= HONEY and (id == "1629547638" or (wanted and wanted[id] == true)) or false
     end
 
-    local active -- the path being walked right now
     local busyUntil = 0
     local returning = false -- on the way back to where it left the path
     local heading = nil -- the point an alt is walking to, so it can ignore things behind it
@@ -74750,6 +74772,7 @@ AtlasPathSetup = function(o)
         if BUCKETS[bucket] == "tokens" then
             if cfg.nohoney ~= false and select(2, iconOf(key)) == HONEY then return false end
             local wanted = isPriority(key)
+            if not wanted and active.face and cfg.mainonly ~= false then return false end
             if not wanted and (returning or not choice("All Tokens")) then return false end
             if active.straight and not wanted and pathDistance(active, position.X, position.Z) > math.min(8, cfg.leash) then return false end
             local reach = wanted and math.max(cfg.reach, 40) or cfg.reach -- goes further for priority tokens
@@ -74893,13 +74916,14 @@ AtlasPathSetup = function(o)
         end
         return best
     end
+    local dupeWaiting -- set below
     local function grabPetals(path)
         local started, movedFrom, movedAt = os.clock(), nil, os.clock()
         while os.clock() - started < 8 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
             local petal = findPetal(path, root)
-            if not petal then return end
+            if not petal or (path.face and not petal.coconut and dupeWaiting(path, root)) then return end
             busyUntil = os.clock() + 8
             local spot = petal.spot
             AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
@@ -75461,7 +75485,7 @@ AtlasPathSetup = function(o)
         return not ok or gone
     end
     local function findToken(path, root, wanted, keep)
-        if not choice("All Tokens") and not choice("Priority Tokens") then return nil end
+        if not path.face and not choice("All Tokens") and not choice("Priority Tokens") then return nil end
         local best, bestSpot, bestScore = nil, nil, math.huge
         for _, bucket in ipairs({ "tokenlink", "tokens" }) do
             for token, value in pairs(o.state[1][bucket] or {}) do
@@ -75637,7 +75661,89 @@ AtlasPathSetup = function(o)
         dupeTurn[token] = dupeTurn[token] or turn
         return math.abs(turn - dupeTurn[token]) > 1
     end
+    -- The game says exactly when a duped token appears, where, and when it runs out. That doesn't depend on Atlas's switches.
+    local announced, dupesHeard = {}, false
+    pcall(function()
+        local env = (getgenv and getgenv()) or _G
+        local events = game:GetService("ReplicatedStorage").Events
+        table.insert(env.AtlasPathEvents, events.DupedTokenCreate.OnClientEvent:Connect(function(d)
+            if type(d) ~= "table" or not d.ID or not d.Pos then return end
+            local lasts = 12
+            pcall(function() lasts = d.EndTime - workspace.ServerTime.Value end)
+            dupesHeard = true
+            announced[d.ID] = { spot = d.Pos, icon = tostring(d.Icon or ""):match("%d+"), at = os.clock(),
+                ends = os.clock() + math.clamp(lasts, 1, 60), tries = 0, after = 0 }
+        end))
+        table.insert(env.AtlasPathEvents, events.DupedTokenDestroy.OnClientEvent:Connect(function(d)
+            local id = type(d) == "table" and d.ID or d
+            if id ~= nil and announced[id] then announced[id].gone, announced[id] = true, nil end
+        end))
+    end)
+    local function findMainDupe(path, root)
+        local humanoid = o.humanoid()
+        local speed, now = math.max(humanoid and humanoid.WalkSpeed or 16, 8), os.clock()
+        local cfg, best, bestScore = settings(), nil, math.huge
+        for id, dupe in pairs(announced) do
+            local x, z = dupe.spot.X, dupe.spot.Z
+            local travel = math.sqrt((x - root.Position.X) ^ 2 + (z - root.Position.Z) ^ 2) / speed
+            local left = dupe.ends - now
+            if left < -0.5 then
+                announced[id] = nil
+            elseif now >= dupe.after and left > travel + 0.8 and onMainList(dupe.icon) then
+                local kind = AtlasPathMainIds[dupe.icon]
+                local last = left < travel + 3 -- it runs out soon, don't wait any longer
+                local ready = last or (kind == "Bear Morph" and not o.buffs[1].Bear)
+                    or (kind == "Smiley" and now - dupe.at > (o.config[1].autofarm.smileytime or 4))
+                    or (kind ~= "Bear Morph" and kind ~= "Smiley")
+                local off = pathDistance(path, x, z)
+                local fine = ready and math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
+                    and (path.side and (off == 0 or cfg.dupecross == true) or not path.side and off < 25)
+                if fine and not path.side and cfg.nogo then
+                    for _, n in ipairs(path.nogo) do
+                        if x >= n.minX and x <= n.maxX and z >= n.minZ and z <= n.maxZ then fine = false end
+                    end
+                end
+                local score = travel + left * 0.15 -- close ones first, then the ones that run out first
+                if fine and score < bestScore then best, bestScore = dupe, score end
+            end
+        end
+        return best
+    end
+    local function grabMainDupe(path, dupe, around)
+        local started, arrived, movedFrom, movedAt = os.clock(), nil, nil, os.clock()
+        while os.clock() - started < 8 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            local drop = findPetal(path, root)
+            if drop and drop.coconut then return end -- only the first combo coconut is more important
+            if dupe.gone or os.clock() > dupe.ends then return end
+            busyUntil = os.clock() + 8
+            local spot = Vector3.new(dupe.spot.X, root.Position.Y, dupe.spot.Z)
+            if (spot - root.Position).Magnitude < 3 then
+                arrived = arrived or os.clock()
+                if os.clock() - arrived > 1.8 then -- charged by now. If it's still there, one more try later.
+                    dupe.tries = dupe.tries + 1
+                    dupe.after = dupe.tries < 2 and os.clock() + 2 or math.huge
+                    return
+                end
+                humanoid:MoveTo(around(spot, root.Position))
+            else
+                AtlasWalk(humanoid, spot)
+                if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
+                    movedFrom, movedAt = root.Position, os.clock()
+                elseif os.clock() - movedAt > 1.5 then
+                    dupe.after = os.clock() + 4
+                    return
+                elseif os.clock() - movedAt > 0.4 then
+                    AtlasSidestep(humanoid, root.Position, spot)
+                end
+            end
+            RunService.Heartbeat:Wait()
+        end
+        dupe.after = os.clock() + 4
+    end
     local function findDuped(path, root)
+        if path.face and dupesHeard then return findMainDupe(path, root) end
         if not choice("Digital Tokens") then return nil end
         if pending then
             if os.clock() < pending.till and not dupeOver(pending.bucket, pending.key, pending.token) then return pending end
@@ -75650,14 +75756,15 @@ AtlasPathSetup = function(o)
                 for key, value in pairs(o.state[1][bucket] or {}) do
                     local token, since = dupeOf(key, value)
                     if type(since) ~= "number" or os.clock() - since > wait then
-                        local wanted = bucket ~= "dupedtokens"
-                        if not wanted then
+                        local wanted = bucket == "dupedbear" and (not path.face or onMainList("1472425802"))
+                            or bucket == "dupedsmiley" and (not path.face or onMainList("5877939956"))
+                        if not wanted and bucket == "dupedtokens" then
                             local _, id = iconOf(token)
                             if not id and type(value) == "table" then
                                 pcall(function() id = value.decal.Texture:match("%d+") end)
                             end
                             local lists = o.tokenIds[1]
-                            wanted = id and ((lists.duped and lists.duped[id]) or (lists.autofarm and lists.autofarm[id]))
+                            wanted = path.face and onMainList(id) or not path.face and id and ((lists.duped and lists.duped[id]) or (lists.autofarm and lists.autofarm[id]))
                         end
                         if wanted and not dupeOver(bucket, key, token) and allowed(bucket, key, value) then
                             local spot = spotOf(key, value)
@@ -75671,7 +75778,11 @@ AtlasPathSetup = function(o)
         return best
     end
     -- Goes there and stays on it until it's charged. Bubbles, tokens and the ball wait.
+    -- Mains: a duped token goes before petals only once it's running out. Until then there's time for both.
+    local function hurry(duped) return duped and (not duped.ends or duped.ends - os.clock() < 6.5) end
+    dupeWaiting = function(path, root) return hurry(findDuped(path, root)) end
     local function grabDuped(path, duped, around)
+        if not duped.bucket then return grabMainDupe(path, duped, around) end
         local arrived, movedFrom, movedAt = nil, nil, os.clock()
         local started = os.clock()
         while os.clock() - started < 12 do
@@ -75934,6 +76045,7 @@ AtlasPathSetup = function(o)
             local quiet = path.straight and now < gain.quiet
             if quiet then frog, prize, combo, duped = nil, nil, false, nil end
             local petal = findPetal(path, root)
+            if petal and path.face and hurry(duped) and not petal.coconut then petal = nil end
             doing = petal and (petal.coconut and "first combo coconut" or "petal") or frog and "frog token" or duped and "duped token" or prize and "priority token"
                 or bubble and "bubble" or ball and "puppy ball" or combo and "combo coconut" or quiet and "just walking"
                 or path.side and "farming its side" or "walking to point " .. walk.index
@@ -76055,7 +76167,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "12/29-D"
+    local BUILD = "12/29-E"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -76114,6 +76226,12 @@ AtlasPathMenu = function(folder, configCell)
     if type(cfg.collect) ~= "table" then
         cfg.collect = { ["All Tokens"] = true, ["Star Showers"] = true, Coconuts = true, ["Combo Coconuts"] = true, ["Digital Tokens"] = true }
     end
+    local mainNames = {}
+    for _, token in ipairs(AtlasPathMainTokens) do table.insert(mainNames, token[1]) end
+    if type(cfg.maintokens) ~= "table" then
+        cfg.maintokens = {}
+        for _, token in ipairs(AtlasPathMainTokens) do if token[2] then cfg.maintokens[token[1]] = true end end
+    end
     local labels = { pine = "Pine Tree", bamboo = "Bamboo", blue = "Blue Flower", pepper = "Pepper" }
     for _, info in ipairs(AtlasPathFields) do
         local names = {}
@@ -76126,6 +76244,9 @@ AtlasPathMenu = function(folder, configCell)
         "All Tokens", "Priority Tokens", "Star Showers", "Coconuts", "Combo Coconuts",
         "Digital Tokens", "Precise", "Fuzz Bombs", "Petals",
     }, nil, nil, "pathpatterns", "collect", { Multiple = true })
+    folder.AddDropdown("Main Tokens", mainNames, nil, nil, "pathpatterns", "maintokens", { Multiple = true })
+    folder.AddSwitch("Main Ignores Other Tokens", nil, "pathpatterns", "mainonly")
+    folder.AddSwitch("Main Crosses Its Side For Duped", nil, "pathpatterns", "dupecross")
     folder.AddSwitch("Main Gets First Combo Coconut", nil, "pathpatterns", "firstcombo")
     folder.AddSwitch("Go For Every Petal", nil, "pathpatterns", "petalsfirst")
     folder.AddSwitch("Skip Honey Tokens", nil, "pathpatterns", "nohoney")
@@ -78277,7 +78398,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, maintokens = false, mainonly = true, dupecross = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
