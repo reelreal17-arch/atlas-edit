@@ -11456,8 +11456,37 @@ Loader_Hive_2241 = function(__up)
     end
 end
 
-fn_2244 = function()
-    return
+-- Rebuilt: this was empty in the unpacked copy. Sets the field Atlas is going to.
+-- Sizes are from Atlas's own source (movement/field.luau).
+AtlasSetField = function(fieldCell, positionCell, nameCell, sizeCell)
+    local OFFSETS = {
+        ["Ant Field"] = { 1, 9 },
+        ["Bamboo Field"] = { -11, -13 },
+        ["Clover Field"] = { -10, -10 },
+        ["Coconut Field"] = { -10, -10 },
+        ["Dandelion Field"] = { -10, -10 },
+        ["Mountain Top Field"] = { -10, -10 },
+        ["Mushroom Field"] = { -10, -10 },
+        ["Pine Tree Forest"] = { -10, -10 },
+        ["Pineapple Patch"] = { -10, -10 },
+        ["Pumpkin Patch"] = { -10, -10 },
+        ["Rose Field"] = { -10, -10 },
+        ["Spider Field"] = { -10, -10 },
+        ["Strawberry Field"] = { -10, -10 },
+        ["Stump Field"] = { -25, -25 },
+        ["Sunflower Field"] = { -10, -10 },
+    }
+    return function(name)
+        local field = type(name) == "string" and workspace.FlowerZones:FindFirstChild(name)
+        if not field then
+            return
+        end
+        local offset = OFFSETS[name] or { -5, -5 }
+        fieldCell[1] = field
+        positionCell[1] = field.Position
+        nameCell[1] = name
+        sizeCell[1] = Vector3.new(field.Size.X + offset[1], 0, field.Size.Z + offset[2])
+    end
 end
 
 Helper_Auto_Star_Amulet_2260 = function(__up)
@@ -76660,7 +76689,7 @@ AtlasBSS_Main = function(...)
         _C[267][1] = _R[6]
         _R[206] = {}
         _C[268][1] = bit32.bxor(_R[5], 1166382374)
-        _R[269] = fn_2244
+        _R[269] = AtlasSetField(_C[264], _C[265], _C[266], _C[267])
         _R[270] = Helper_FlowerZones_7119
         _R[271] = Helper_vector_9062({ { _R[224] }, { _R[225] } })
         _R[272] = fn_5819({ _C[267], _C[265], { _R[271] } })
