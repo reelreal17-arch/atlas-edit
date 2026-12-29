@@ -12,6 +12,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - Added a My Patterns folder in the farming tab: set paths for each field that still collect tokens, showers and coconuts near the path
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen
+- Puffshrooms: choose when Maintain 100x starts refreshing, and new ones are no longer skipped before their timer loads
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
 
 `main.lua` is an unpacked copy of an older Atlas build. It does not get official Atlas updates.
