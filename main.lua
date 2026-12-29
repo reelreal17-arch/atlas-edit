@@ -56099,7 +56099,9 @@ Auth_Cloud_8510 = function(__up)
                 end
                 _pc = 11203007
             elseif _pc == 11202463 then
-                if arg1.ignorefield then
+                if not AtlasComboMine(r85, __up[8][1], r47) then
+                    _pc = 11202450
+                elseif arg1.ignorefield then
                     _pc = 11202453
                 else
                     _pc = 11202557
@@ -56828,7 +56830,9 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 12500323
                 end
             elseif _pc == 12500393 then
-                if arg1.ignorefield then
+                if not AtlasComboMine(r85, __up[8][1], r5) then
+                    _pc = 12500404
+                elseif arg1.ignorefield then
                     _pc = 12500378
                 else
                     _pc = 12500336
@@ -74283,6 +74287,25 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
 end
 -- ===== End Auto Glitter =====
 
+-- ===== Added: Combo coconuts with Farm Near Position =====
+-- With "Farm Near Position" on, only take combo coconuts on your side, so two alts don't chase the same one.
+-- Left and Right each cover half of the field's long side (the same ends Atlas uses). Center covers the middle half.
+AtlasComboMine = function(farm, zone, coconut)
+    if not farm or not farm.farmposenabled or not zone then return true end
+    local ok, mine = pcall(function()
+        local spot, middle, size = coconut.Position, zone.Position, zone.Size
+        local dx, dz = spot.X - middle.X, spot.Z - middle.Z
+        if math.abs(dx) > size.X / 2 + 5 or math.abs(dz) > size.Z / 2 + 5 then return true end -- not in this field
+        local along, half
+        if size.X > size.Z then along, half = dx, size.X / 2 else along, half = dz, size.Z / 2 end
+        if farm.farmposition == "Left" then return along < 0 end
+        if farm.farmposition == "Right" then return along >= 0 end
+        return math.abs(along) <= half / 2
+    end)
+    return not ok or mine
+end
+-- ===== End Combo coconuts =====
+
 -- ===== Added: My Patterns =====
 -- Walks a fixed path in a field while Atlas's own collector still grabs things close to that path.
 -- Points are 0 to 1 across the field, read off top-down pictures: x = left to right, y = top to bottom.
@@ -74518,7 +74541,10 @@ AtlasPathSetup = function(o)
                 return false
             end
         end
-        if bucket == "combococonuts" and active.alwaysCombo then return true end -- alts: anywhere in the field
+        if bucket == "combococonuts" then
+            if not AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = position }) then return false end
+            if active.alwaysCombo then return true end -- alts: anywhere in the field, or on their side with Farm Near Position
+        end
         local cfg = settings()
         if pathDistance(active, position.X, position.Z) > cfg.leash then return false end
         if cfg.nogo then
@@ -136256,7 +136282,7 @@ AtlasBSS_Main = function(...)
         _C[372][1] = bit32.bxor(_C[372][1], bit32.bor(268452882 - 4257141995, 0))
         _R[374] = fn_6929({ { _R[373] }, _C[353], { _R[272] }, _C[221], { _R[231] }, { _R[251] }, { _R[225] } })
         AtlasPathSetup({
-            config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], name = _C[266], tokenIds = { _R[355] },
+            config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], zone = _C[264], name = _C[266], tokenIds = { _R[355] },
             root = _R[224], humanoid = _R[225],
             makeCollector = function(configCell, stateCell)
                 local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
