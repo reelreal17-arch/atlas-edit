@@ -11,6 +11,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - Added an Auto Glitter folder in the toys tab
 - Added a My Patterns folder in the farming tab: set paths for each field that still collect tokens, showers and coconuts near the path
 - "Main One Side" pattern for Pine Tree, Bamboo and Blue Flower: farms like normal but never leaves its half of the field, and pops bubbles to build Pop Star
+- My Patterns: priority tokens (Atlas's "Priority Tokens" list) come before bubbles and the puppy ball, and honey tokens are skipped
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen
 - Puffshrooms: choose when Maintain 100x starts refreshing, and new ones are no longer skipped before their timer loads

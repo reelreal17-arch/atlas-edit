@@ -74606,7 +74606,7 @@ AtlasPathSetup = function(o)
         fuzzbombs = "Fuzz Bombs",
         petals = "Petals",
         bubbles = "never", -- alts leave them for the main, mains pop them from under balloons (below)
-        tokens = "tokens",
+        tokens = "tokens", -- picked up by grabToken below, so Atlas's own collector doesn't see them
         tokenlink = "tokens",
     }
     local TOGGLES = {
@@ -74638,10 +74638,21 @@ AtlasPathSetup = function(o)
         return ok and position or nil
     end
 
+    -- Tokens are either parts in the world or plain tables with an Icon. Returns the full icon and its number.
+    local function iconOf(token)
+        local ok, icon = pcall(function()
+            if type(token) == "table" then return token.Icon or token.FrontDecal.Texture end
+            return token.FrontDecal.Texture
+        end)
+        if not ok or type(icon) ~= "string" then return nil, nil end
+        return icon, icon:match("%d+")
+    end
+    local HONEY = "1472135114"
+    -- Atlas's own "Priority Tokens" list, plus Token Link
     local function isPriority(token)
-        local ok, id = pcall(function() return token.FrontDecal.Texture:match("%d+") end)
+        local _, id = iconOf(token)
         local wanted = o.tokenIds[1].autofarm
-        return ok and id and wanted and wanted[id] == true
+        return id ~= nil and id ~= HONEY and (id == "1629547638" or (wanted and wanted[id] == true)) or false
     end
 
     local active -- the path being walked right now
@@ -74649,6 +74660,7 @@ AtlasPathSetup = function(o)
     local heading = nil -- the point an alt is walking to, so it can ignore things behind it
     local noDigitalUntil, noPickupUntil = 0, 0
     local blocked = {} -- spots it couldn't reach, skipped for 20 seconds
+    local rushing -- is a main out hunting bubbles for its star? (set further down)
     local function allowed(bucket, key, value)
         local position = spotOf(key, value)
         if not position then return false end
@@ -74665,7 +74677,12 @@ AtlasPathSetup = function(o)
             if active.alwaysCombo then return true end -- alts: anywhere in the field, or on their side with Farm Near Position
         end
         local cfg = settings()
-        if pathDistance(active, position.X, position.Z) > leashOf(active) then return false end
+        local me = o.root().Position
+        -- A main hunting bubbles is off its path already, so it may take the priority tokens around it
+        local hunting = BUCKETS[bucket] == "tokens" and active.face and not active.side and rushing() and isPriority(key)
+            and (position.X - me.X) ^ 2 + (position.Z - me.Z) ^ 2 < 900
+            and math.abs(position.X - active.center.X) < active.halfX and math.abs(position.Z - active.center.Z) < active.halfZ
+        if not hunting and pathDistance(active, position.X, position.Z) > leashOf(active) then return false end
         if cfg.nogo then
             for _, r in ipairs(active.nogo) do
                 if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
@@ -74673,8 +74690,7 @@ AtlasPathSetup = function(o)
                 end
             end
         end
-        local me = o.root().Position
-        if not straightOk(active, me, position, active.side and 2.5 or cfg.leash) then return false end
+        if not hunting and not straightOk(active, me, position, active.side and 2.5 or cfg.leash) then return false end
         -- Alts keep moving forward. Things behind them get picked up when the loop comes back around.
         if heading then
             local hx, hz = heading.X - me.X, heading.Z - me.Z
@@ -74690,10 +74706,12 @@ AtlasPathSetup = function(o)
             if BUCKETS[bucket] == "Digital Tokens" and os.clock() < noDigitalUntil then return false end
         end
         if BUCKETS[bucket] == "tokens" then
-            if returning then return false end
+            if cfg.nohoney ~= false and select(2, iconOf(key)) == HONEY then return false end
+            local wanted = isPriority(key)
+            if not wanted and (returning or not choice("All Tokens")) then return false end
+            local reach = wanted and math.max(cfg.reach, 40) or cfg.reach -- goes further for priority tokens
             local dx, dz = position.X - me.X, position.Z - me.Z
-            if not active.side and dx * dx + dz * dz > cfg.reach * cfg.reach then return false end
-            if not choice("All Tokens") and not isPriority(key) then return false end
+            if not active.side and dx * dx + dz * dz > reach * reach then return false end
         end
         return true
     end
@@ -74704,8 +74722,8 @@ AtlasPathSetup = function(o)
             local kind = BUCKETS[bucket]
             if not kind or not active or type(real) ~= "table" then return real end
             local out = {}
-            if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo)
-                or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
+            if kind == "tokens" then return out end
+            if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo) then
                 for key, value in pairs(real) do
                     if allowed(bucket, key, value) then out[key] = value end
                 end
@@ -75121,6 +75139,7 @@ AtlasPathSetup = function(o)
         end)
         return ok and count ~= nil and count >= STAR_MAX
     end
+    rushing = function() return settings().popstar and starUp() and not starFull() end
     -- How far outside the balloons a spot is (0 = under one)
     local function outside(spot)
         local closest = math.huge
@@ -75214,11 +75233,12 @@ AtlasPathSetup = function(o)
         return best, bestAim
     end
     -- Pops bubble after bubble until there are none it can reach
-    local function popBubbles(path)
+    local function popBubbles(path, interrupt)
         local started, standing, standingAt = os.clock(), nil, 0
         while os.clock() - started < 3 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            if interrupt and interrupt(root) then return end
             local bubble, aim = findBubble(path, root)
             if not bubble then return end
             busyUntil = os.clock() + 8
@@ -75237,6 +75257,94 @@ AtlasPathSetup = function(o)
         end
     end
 
+    ------------------------------------------------ picking up tokens
+    -- Priority tokens come before bubbles and the ball. Among them: the closest, but a buff you don't have or that is
+    -- about to run out is worth a longer walk.
+    local walkedOver = setmetatable({}, { __mode = "k" })
+    local firstClear = setmetatable({}, { __mode = "k" })
+    local tileCache = {}
+    local function worthOf(token)
+        local icon = iconOf(token)
+        local tag = icon and o.buffTags and o.buffTags[icon]
+        if not tag then return 1.2 end
+        local saved = tileCache[tag]
+        if not saved or os.clock() - saved.at > 0.25 then
+            local worth = 2
+            local ok, tile = pcall(o.buffTile, tag)
+            if not ok then
+                worth = 1.2
+            elseif tile then
+                local good, left = pcall(function() return 1 - (os.time() - tile.TimerStart) / tile.TimerDur end)
+                worth = not good and 1.2 or left < 0.35 and 1.7 or left < 0.7 and 1.2 or 0.9
+            end
+            saved = { at = os.clock(), worth = worth }
+            tileCache[tag] = saved
+        end
+        return saved.worth
+    end
+    local function tokenGone(token)
+        if walkedOver[token] then return true end
+        if type(token) == "table" then return false end -- taken off the list when it runs out
+        local ok, gone = pcall(function()
+            firstClear[token] = firstClear[token] or token.Transparency
+            return not token.Parent or token.Transparency > firstClear[token] + 0.3 -- fades once it's picked up
+        end)
+        return not ok or gone
+    end
+    local function findToken(path, root, wanted, keep)
+        if not choice("All Tokens") and not choice("Priority Tokens") then return nil end
+        local best, bestSpot, bestScore = nil, nil, math.huge
+        for _, bucket in ipairs({ "tokenlink", "tokens" }) do
+            for token, value in pairs(o.state[1][bucket] or {}) do
+                if isPriority(token) == wanted and not tokenGone(token) and allowed(bucket, token, value) then
+                    local spot = spotOf(token, value)
+                    local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+                    local score = (away + 4) / (wanted and worthOf(token) or 1)
+                    if token == keep then score = score * 0.75 end -- finish the one it started unless another is clearly better
+                    if score < bestScore then best, bestSpot, bestScore = token, spot, score end
+                end
+            end
+        end
+        return best, bestSpot
+    end
+    -- Runs from token to token. It goes all the way onto each one instead of turning around next to it.
+    local function grabToken(path, wanted, speed, interrupt)
+        local started, token, nextPick, near = os.clock(), nil, 0, nil
+        local movedFrom, movedAt = nil, os.clock()
+        while os.clock() - started < 3 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return false end
+            if nextFalling(root, speed) or (interrupt and interrupt(root)) then return false end
+            local listed = token and (o.state[1].tokens[token] or o.state[1].tokenlink[token])
+            if not listed or os.clock() >= nextPick or tokenGone(token) then
+                local before = token
+                token = findToken(path, root, wanted, token)
+                nextPick = os.clock() + 0.1
+                if not token then return false end
+                if token ~= before then near, movedFrom, movedAt = nil, nil, os.clock() end
+            end
+            local spot = spotOf(token)
+            if not spot then walkedOver[token] = true return false end
+            busyUntil = os.clock() + 8
+            humanoid:MoveTo(Vector3.new(spot.X, root.Position.Y, spot.Z))
+            local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+            if away < 3 then near = near or os.clock() end
+            if away < 1.2 or (near and os.clock() - near > 0.35) then
+                walkedOver[token], nextPick = true, 0 -- been on it
+                near = nil
+            elseif not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
+                movedFrom, movedAt = root.Position, os.clock()
+            elseif os.clock() - movedAt > 1 then -- something is in the way
+                table.insert(blocked, { x = spot.X, z = spot.Z, till = os.clock() + 20 })
+                nextPick = 0
+            elseif os.clock() - movedAt > 0.4 then
+                humanoid.Jump = true
+            end
+            RunService.Heartbeat:Wait()
+        end
+        return true -- still more to get
+    end
+
     ------------------------------------------------ alts: Summon Frog tokens and dodging bubbles
     local FROG = "4528414666"
     -- The closest Summon Frog token anywhere in the field (on their side with Farm Near Position)
@@ -75245,7 +75353,8 @@ AtlasPathSetup = function(o)
         local best, bestDistance = nil, math.huge
         for token in pairs(o.state[1].tokens or {}) do
             local ok, spot = pcall(function()
-                return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:find(FROG, 1, true) and token.Position
+                if select(2, iconOf(token)) ~= FROG or tokenGone(token) then return nil end
+                return token.Position
             end)
             if ok and spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ
                 and AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot }) then
@@ -75317,6 +75426,8 @@ AtlasPathSetup = function(o)
     end
 
     local walk = { id = nil, index = 1, last = 0 }
+    -- After 3 seconds of nothing but priority tokens, bubbles and the ball get 1 second and Atlas gets one look
+    local restUntil, owed = 0, false
 
     -- While Atlas waits on something (like a digital token charging), move in a small circle on that spot
     local waiting, circleAt, circleTo, circleNext = false, nil, nil, 0
@@ -75438,14 +75549,30 @@ AtlasPathSetup = function(o)
             local now, leftAt = os.clock(), root.Position
             local bubble = findBubble(path, root)
             local frog = findFrog(path, root)
-            if frog or bubble or findBall(path, root) then
-                if frog then grabFrog(path) elseif bubble then popBubbles(path) else chaseBall(path) end
+            local ball = findBall(path, root)
+            local prize = findToken(path, root, true)
+            if prize and nextFalling(root, speed) then
+                prize, bubble, nextLook = nil, nil, 0
+            elseif prize and ((now < restUntil and (bubble or ball)) or (owed and not bubble and not ball)) then
+                prize = nil
+                if owed and not bubble and not ball then nextLook, noPickupUntil = 0, 0 end
+            end
+            if frog or prize or bubble or ball then
+                if frog then
+                    grabFrog(path)
+                elseif prize then
+                    if grabToken(path, true, speed) then restUntil, owed = os.clock() + 1, true end
+                elseif bubble then
+                    popBubbles(path, function(at) return os.clock() >= restUntil and findToken(path, at, true) ~= nil end)
+                else
+                    chaseBall(path)
+                end
                 root, humanoid = o.root(), o.humanoid()
                 if not root or not humanoid then break end
                 cameBack(leftAt)
                 stuckAt, stuckTime = root.Position, os.clock()
             elseif now >= nextLook and now >= noPickupUntil then
-                nextLook = now + 0.1
+                nextLook, owed = now + 0.1, false
                 local key, spot, land
                 if not comboReady(path) then key, spot, land = nextFalling(root, speed) end
                 if key then
@@ -75509,6 +75636,14 @@ AtlasPathSetup = function(o)
                         end
                         cameBack(leftAt)
                         stuckAt, stuckTime = root.Position, os.clock()
+                    elseif findToken(path, root, false) then -- nothing better around: the rest of the tokens
+                        grabToken(path, false, speed, function(at)
+                            return findToken(path, at, true) or findBubble(path, at) or findBall(path, at) or findFrog(path, at)
+                        end)
+                        root, humanoid = o.root(), o.humanoid()
+                        if not root or not humanoid then break end
+                        cameBack(leftAt)
+                        stuckAt, stuckTime = root.Position, os.clock()
                     end
                 end
             else
@@ -75556,6 +75691,7 @@ AtlasPathMenu = function(folder, configCell)
         "All Tokens", "Priority Tokens", "Star Showers", "Coconuts", "Combo Coconuts",
         "Digital Tokens", "Precise", "Fuzz Bombs", "Petals",
     }, nil, nil, "pathpatterns", "collect", { Multiple = true })
+    folder.AddSwitch("Skip Honey Tokens", nil, "pathpatterns", "nohoney")
     folder.AddSlider("Max Studs Off Path", nil, 3, 60, "pathpatterns", "leash")
     folder.AddSlider("Token Reach (studs)", nil, 5, 60, "pathpatterns", "reach")
     folder.AddSlider("Plate Size (studs)", nil, 6, 24, "pathpatterns", "platesize")
@@ -76737,7 +76873,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, nohoney = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
@@ -137374,7 +137510,8 @@ AtlasBSS_Main = function(...)
         })
         AtlasPathSetup({
             config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], zone = _C[264], name = _C[266], tokenIds = { _R[355] },
-            root = _R[224], humanoid = _R[225],
+            root = _R[224], humanoid = _R[225], buffTags = _R[357],
+            buffTile = function(tag) return _C[228][1](_C[235][1].BuffTile, tag) end,
             makeCollector = function(configCell, stateCell)
                 local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
                 return Helper_Token_4812({ { picker }, { _R[371] }, { _R[359] }, { _R[365] }, { _R[363] }, { _R[367] }, { _R[366] }, { _R[360] }, { _R[370] }, { _R[369] }, _C[372] })
