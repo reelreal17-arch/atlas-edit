@@ -76244,7 +76244,7 @@ AtlasRedSetup = function(o)
     end
     -- Nothing to grab: walk long straight lines through the best marks instead of spinning on one spot
     local leg, legEnds
-    local function patrol(root, home)
+    local function patrol(root, home, loop) -- loop: short loops this far around it, for in a star
         if leg and flat(leg, root.Position) > 3 and os.clock() < legEnds then return leg end
         local from, dx, dz = root.Position, 0, 0
         if leg then dx, dz = leg.X - (AtlasRed.legFrom or from).X, leg.Z - (AtlasRed.legFrom or from).Z end
@@ -76252,7 +76252,7 @@ AtlasRedSetup = function(o)
         local best, bestScore
         for _, cell in ipairs(grid) do
             local d = flat(cell.spot, from)
-            if cell.covered and d >= 6 and d <= 26 and flat(cell.spot, home) <= 16 then
+            if cell.covered and d >= (loop and 5 or 6) and d <= (loop and 14 or 26) and flat(cell.spot, home) <= (loop or 16) and not (loop and (from3x(cell.spot) or 0) > 0.5) then
                 local straight = ((cell.spot.X - from.X) * dx + (cell.spot.Z - from.Z) * dz) / (length * d)
                 local score = cell.score + straight * 0.5 + d * 0.02
                 if not bestScore or score > bestScore then best, bestScore = cell.spot, score end
@@ -76276,7 +76276,7 @@ AtlasRedSetup = function(o)
     local VALUE = { [INSPIRE] = 9, [PRECISE] = 7, ["4528208186"] = 5, ["4519549299"] = 5, ["1442859163"] = 4, ["1442863423"] = 3, ["1629649299"] = 4,
         ["253828517"] = 4, ["1472256444"] = 5, ["1629547638"] = 5, ["2499540966"] = 5, ["2499514197"] = 5, ["6077288982"] = 6, ["4528379338"] = 8 }
     -- How full X-Flame should be at this many star tokens. Picking up a few by accident shouldn't set it off early.
-    AtlasRed.loadTo = function(star) return star < 14 and 14 or star < 20 and 18 or 23 end
+    AtlasRed.loadTo = function(star) return star < 14 and 11 or star < 24 and 15 or 20 end
     -- In a star the next X-Flame should go off the moment its cooldown is over. Battle tokens don't count while it's on
     -- cooldown, so the ones that show up near the end of it are left lying there for a Token Link or all 3 targets right after.
     AtlasRed.xWait = function(b) -- seconds until battle tokens count again, 0 = now, nil = not relevant
@@ -76350,7 +76350,8 @@ AtlasRedSetup = function(o)
                     -- Until the star has had its X-Flame it runs for them (the last ones close by, that's where the X appears).
                     -- After that it stays put and only takes what's near.
                     local first = b.star and (AtlasRed.xAt or 0) < os.clock() - b.starAge - 1
-                    step, roam = 4, not b.star and 26 or b.star and (x >= 22 and 12 or first and 28 or b.starAge < 36 and 20 or 11) or nil
+                    if b.star and not first and x < 22 then value = value + 4 end
+                    step, roam = 4, not b.star and 26 or b.star and (x >= 22 and 12 or first and 28 or b.starAge < 38 and 26 or 11) or nil
                 end
                 local bear = BEARS[id] == true
                 if bear then value = (b.star or (count.star or 0) >= 26) and not b.morph and 10 or 2 end -- morph is wasted before the star
@@ -76778,8 +76779,8 @@ AtlasRedSetup = function(o)
             b.inspire > 0 and "x" .. b.inspire or "-", pinkLeft > 0 and math.floor(pinkLeft) .. "s" or "-", smiley and math.floor(smiley.ends - now) .. "s (Pmarks x" .. smiley.pm .. ")" or "-", saved)
         local function lastCall(d) return d.ends - now < time(from, d.spot) + 2.4 end
 
-        -- A Smiley needs 3 Precise Marks and normal ones on it. Only when it's about to disappear 2 will do.
-        local ready = smiley and (smiley.precise or smiley.pm >= 2 and math.min(smiley.ends - now, b.star and starLeft or 99) < time(from, smiley.stand) + 2.2)
+        -- A Smiley needs 3 Precise Marks and normal ones on it. 2 will do with Inspire up, or when it's about to disappear.
+        local ready = smiley and (smiley.precise or smiley.pm >= 2 and smiley.nm >= 2 and b.star and b.inspire > 0 or smiley.pm >= 2 and math.min(smiley.ends - now, b.star and starLeft or 99) < time(from, smiley.stand) + 2.2)
         if not b.star and (count.star or 0) < 12 then -- no star any time soon: use what's there, still in the right order
             if ready then
                 local limit = smiley.ends - now - 1.6
@@ -76865,7 +76866,7 @@ AtlasRedSetup = function(o)
         if pinkLeft < go + 0.3 then pink, t = nextPink(limit) end
         -- Nothing special up: hold it as long as it lasts. The star keeps growing, and a full one makes the same Smiley
         -- worth several times more. With a morph it goes before that runs out. (Inspire went straight to it above.)
-        local enough = b.grown == true or AtlasRed.preciseMarks(5) < 3 -- (or before the marks run out on it)
+        local enough = b.grown == true or b.starAge >= (#inspires > 0 and 13 or 20) or AtlasRed.preciseMarks(5) < 3 -- (or before the marks run out on it)
         if enough or ends - go < 1.3 + (pink and t + 0.3 or 0) then
             if pink and t + time(pink.spot, smiley.stand) + 1.3 < left then pink.rush = true return pink end
             smiley.rush = true
@@ -77108,7 +77109,7 @@ AtlasRedSetup = function(o)
             if b.star then AtlasRed.starLast = os.clock() end
             -- Between stars: rush X-Flame until it goes off once. While it's on cooldown battle tokens don't count, so that's
             -- the time for purple targets and Red Boosts. Then the next X-Flame gets loaded and saved for the star.
-            AtlasRed.firstX = not b.star and settings().xflame and xflame ~= nil and (star or 0) < 14 and (AtlasRed.xAt or 0) < (AtlasRed.starLast or 0) + 1
+            AtlasRed.firstX = not b.star and settings().xflame and xflame ~= nil and (star or 0) < 9 and (AtlasRed.xAt or 0) < (AtlasRed.starLast or 0) + 1
             local hold = settings().xflame and not b.star and not AtlasRed.firstX and xflame ~= nil and star ~= nil and xflame >= AtlasRed.loadTo(star) and star >= 3
             local mode = hold and star >= 24 and "ready" or nil
             -- Getting ready: "wait" = keep the star from starting, "go" = everything is up, start it
@@ -77122,7 +77123,7 @@ AtlasRedSetup = function(o)
                     local fresh = preciseMarks(8)
                     local xReady = not settings().xflame or xflame ~= nil and xflame >= 20
                     local burning = settings().xflame and os.clock() - (AtlasRed.xAt or -99) < 8
-                    local fine = burning or fresh >= 3 and (xReady or waited > 20) or fresh >= 2 and xReady and waited > 12 or waited > 25
+                    local fine = burning or fresh >= 2 or waited > 5 -- never held back for long: X-Flame follows a few seconds into it
                     plan = fine and "go" or "wait"
                 end
             else
@@ -77200,7 +77201,9 @@ AtlasRedSetup = function(o)
             -- 4. The best marks and flames
             if not aim and not circle and home then
                 -- Bees collect faster when you stay put, so it only walks around when there are no marks to stand in
-                if AtlasRed.homeFlames >= 4 or b.star or next(marks) then
+                if b.star and b.starAge > 1 then -- in a star: never parked, short loops around the middle of the X inside the same marks
+                    aim = flat(home, root.Position) > 9 and home or patrol(root, home, 7)
+                elseif AtlasRed.homeFlames >= 4 or b.star or next(marks) then
                     if flat(home, root.Position) < 1.5 then circle = home else aim = home end
                 else
                     aim = flat(home, root.Position) > 18 and home or patrol(root, home)
