@@ -36723,7 +36723,7 @@ Crypto_Meteor_Shower_Found_in_5428 = function(__up)
                         r2 = bit32.bxor(bit32.bxor(r2, __up[51][1]), 431205365)
                     end
                 end
-                if __up[1][1].face.shiftlock then
+                if __up[1][1].face.shiftlock and not (AtlasPath.facing and AtlasPath.facing()) then
                     __up[46][1]:handleShiftLock(true)
                 end
                 if AtlasPath.step and AtlasPath.step(r37) then -- My Patterns
@@ -74308,6 +74308,7 @@ AtlasPathFields = {
         },
         ["Main Bamboo"] = {
             face = true,
+            look = { 0, -1 }, -- away from the edge, straight out into the field
             points = {
                 { .90, .58 }, { .90, .90 }, { .74, .90 }, { .74, .58 }, { .58, .58 }, { .58, .90 }, { .42, .90 }, { .42, .58 },
                 { .26, .58 }, { .26, .90 }, { .10, .90 }, { .90, .90 }, { .90, .80 }, { .10, .80 }, { .10, .69 }, { .90, .69 },
@@ -74321,6 +74322,7 @@ AtlasPathFields = {
         },
         ["Main Blue Flower"] = {
             face = true,
+            look = { 0, -1 }, -- away from the edge, straight out into the field
             points = {
                 { .15, .74 }, { .15, .94 }, { .31, .94 }, { .31, .74 }, { .46, .74 }, { .46, .94 }, { .62, .94 }, { .62, .74 },
                 { .77, .74 }, { .77, .94 }, { .80, .78 }, { .06, .78 }, { .06, .68 }, { .80, .68 }, { .80, .59 }, { .06, .59 },
@@ -74632,23 +74634,60 @@ AtlasPathSetup = function(o)
         end
         return hub, -1
     end
+    local turned -- the humanoid whose auto-turn is off
     local function stopFacing()
         if gyro then
             gyro:Destroy()
             gyro = nil
             if o.shared[1] then o.shared[1].stopface = nil end
         end
+        if turned then
+            pcall(function() turned.AutoRotate = true end)
+            turned = nil
+        end
         look = nil
+    end
+    -- Shift Lock turns you to the camera, so switch it off. Until it's off, point the camera the right way too.
+    local lockTried = 0
+    local function handleLock(root)
+        local input = game:GetService("UserInputService")
+        local locked = input.MouseBehavior == Enum.MouseBehavior.LockCenter
+            or input.MouseIcon == "rbxasset://textures/MouseLockedCursor.png"
+        if not locked then return end
+        if os.clock() - lockTried > 3 then
+            lockTried = os.clock()
+            local keys = o.keys
+            if keys and keys.pressKey then
+                task.spawn(function()
+                    pcall(keys.prepareInput)
+                    pcall(keys.pressKey, Enum.KeyCode.LeftShift)
+                end)
+            end
+        end
+        local out = Vector3.new(look.X, 0, look.Z).Unit
+        workspace.CurrentCamera.CFrame = CFrame.lookAt(root.Position - out * 12 + Vector3.new(0, 8, 0), root.Position)
     end
     local function updateFacing()
         local path = active
-        local root = path and os.clock() < busyUntil and o.root()
+        local root = path and o.root()
+        if root and os.clock() >= busyUntil then
+            -- Between steps Atlas may check other things. Keep facing out as long as it's still in the field.
+            local inside = math.abs(root.Position.X - path.center.X) < path.halfX and math.abs(root.Position.Z - path.center.Z) < path.halfZ
+            if not inside or os.clock() > busyUntil + 10 or current() ~= path then root = nil end
+        end
         if not root then return stopFacing() end
         local spot, side = faceSpot(path, root.Position)
         if not spot then return stopFacing() end
         local dx, dz = (spot.X - root.Position.X) * side, (spot.Z - root.Position.Z) * side
         if dx * dx + dz * dz > 25 or not look then look = Vector3.new(dx, 0, dz) end -- keep direction when right on the spot
         if look.X == 0 and look.Z == 0 then return end
+        -- Without this Roblox keeps turning you the way you walk, like into the wall
+        local humanoid = o.humanoid()
+        if humanoid then
+            if turned and turned ~= humanoid then pcall(function() turned.AutoRotate = true end) end
+            turned = humanoid
+            humanoid.AutoRotate = false
+        end
         if not gyro or gyro.Parent ~= root then
             if gyro then gyro:Destroy() end
             gyro = Instance.new("BodyGyro")
@@ -74660,6 +74699,12 @@ AtlasPathSetup = function(o)
         end
         o.shared[1].stopface = true -- pauses Atlas's own Face Settings while this is on
         gyro.CFrame = CFrame.new(root.Position, root.Position + look)
+        pcall(handleLock, root)
+    end
+    -- True while a pattern is choosing where you face, so Atlas doesn't turn Shift Lock on
+    AtlasPath.facing = function()
+        local path = current()
+        return path ~= nil and faceSpot(path, path.center + Vector3.new(20, 0, 20)) ~= nil
     end
 
     ------------------------------------------------ show path
@@ -136169,7 +136214,7 @@ AtlasBSS_Main = function(...)
         _C[372][1] = bit32.bxor(_C[372][1], bit32.bor(268452882 - 4257141995, 0))
         _R[374] = fn_6929({ { _R[373] }, _C[353], { _R[272] }, _C[221], { _R[231] }, { _R[251] }, { _R[225] } })
         AtlasPathSetup({
-            config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], name = _C[266], tokenIds = { _R[355] },
+            config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], name = _C[266], tokenIds = { _R[355] },
             root = _R[224], humanoid = _R[225],
             makeCollector = function(configCell, stateCell)
                 local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
