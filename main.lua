@@ -75780,8 +75780,10 @@ AtlasRedSetup = function(o)
         if name == "LocalFlames" then
             if d.PID == player.UserId and d.P then
                 local now, lasts = os.clock(), math.min(d.T or 4, 12)
+                local before = fires[d.P]
+                if d.D and before and before.dark and now < before.ends and now - (before.at or 0) > 0.3 then AtlasRed.darkAgain = true end
                 flames[d.P] = now + lasts
-                fires[d.P] = { ends = now + lasts, dark = d.D and true or false }
+                fires[d.P] = { ends = now + lasts, dark = d.D and true or false, at = now }
                 if d.D then
                     AtlasRed.sawDark = now -- only the Dark Scythe does this
                 else -- an X-Flame is 29 flames at once
@@ -75992,6 +75994,7 @@ AtlasRedSetup = function(o)
                 b.cloudy = cloud and serverNow() - (cloud.TimerStart or 0) < 3 or false
                 local inspire = tiles.Inspire
                 if inspire and serverNow() - (inspire.TimerStart or 0) < 5 then b.inspire = inspire.Combo or 1 end
+                b.darkHeat = tiles["Dark Heat"] and (tiles["Dark Heat"].Combo or 1) or 0
                 b.inPrecise = tiles["Precise Mark"] and (tiles["Precise Mark"].Combo or 1) or 0
                 b.stacks = tiles["Scorching Star Aura"] and tiles["Scorching Star Aura"].Combo or nil
                 b.grown = tiles["Scorching Star Aura"] and (tiles["Scorching Star Aura"].Combo or 0) >= starLimit() or false
@@ -76104,7 +76107,7 @@ AtlasRedSetup = function(o)
     -- The middle of the X-Flame while enough of it still burns
     local function xMiddle()
         local at, spot = AtlasRed.xAt, AtlasRed.xSpot
-        if not at or not spot or os.clock() - at > 25 then return nil end
+        if not at or not spot or os.clock() - at > 45 then return nil end
         if os.clock() - at < 1 then return spot end
         local n = 0
         for f in pairs(flames) do if flat(f, spot) <= 20 then n = n + 1 end end
@@ -76266,19 +76269,20 @@ AtlasRedSetup = function(o)
                 local lastFocus = id == FOCUS and AtlasRed.focusDue(b)
                 if hold and BATTLE[id] and not lastFocus then value = 0 end -- saving X-Flame for the star
                 if lastFocus then value = 20 end
+                local boost = false
                 if BOOST[id] then
                     if plan == "wait" then value = 0 -- one more could start the star before the marks are up
                     elseif plan == "go" then value = 12 -- marks and X-Flame are ready: start it now
-                    elseif hold then value = value + 3 end
+                    elseif hold or plan then value, boost = 11, true end -- X-Flame is loaded: these start the star now
                 end
                 -- X-Flame should go off right as the star starts, and again in it, so battle tokens (Focus most) come first
                 local x, step, roam = settings().xflame and count.xflame or nil, nil, nil
-                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or plan and x < 18) then
+                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or not b.star and count.star ~= nil and not hold and x < 22) then
                     value = value + (id == FOCUS and 6 or 4)
                     -- Until the star has had its X-Flame it runs for them (the last ones close by, that's where the X appears).
                     -- After that it stays put and only takes what's near.
                     local first = b.star and (AtlasRed.xAt or 0) < os.clock() - b.starAge - 1
-                    step, roam = 4, b.star and (x >= 22 and 12 or first and 28 or b.starAge < 36 and 20 or 11) or nil
+                    step, roam = 4, not b.star and 26 or b.star and (x >= 22 and 12 or first and 28 or b.starAge < 36 and 20 or 11) or nil
                 end
                 local bear = BEARS[id] == true
                 if bear then value = (b.star or (count.star or 0) >= 26) and not b.morph and 10 or 2 end -- morph is wasted before the star
@@ -76297,7 +76301,7 @@ AtlasRedSetup = function(o)
                     close = home ~= nil and flat(token.Position, home) <= 20 and nearX(token.Position, b, 17)
                     if not nearX(token.Position, b, id == PRECISE and 26 or 17) then value = 0 end
                 end
-                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or rush or close, step, roam) end -- otherwise it stays in the marks
+                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or boost and flat(token.Position, root.Position) < 32 or rush or close, step, roam) end -- otherwise it stays in the marks
             end
         end
         for bucket, info in pairs(EXTRAS) do
@@ -76473,8 +76477,18 @@ AtlasRedSetup = function(o)
         local only = markTarget and purpleOnly(g, markTarget)
         if markTarget then markTarget.stand = only end
         local canMark = only and not otherTouched and walkTime(from, { only }, speed) < (markTarget.ends or g.ends) - now - 0.3
-        for _, t in ipairs(g.list) do -- too far from a burning X-Flame
-            if not nearX(t.spot, b, 20) then canFull = false if t.mark then canMark = false end end
+        local middle = b.star and xMiddle()
+        if middle then -- flames that go out while it's away are lost Dark Heat and a smaller star
+            local n, left = 0, 0
+            for spot, f in pairs(fires) do if flat(spot, middle) <= 18 and f.ends > now then n, left = n + 1, left + f.ends - now end end
+            left = n > 0 and left / n or 0
+            for _, t in ipairs(g.list) do
+                local away = flat(t.spot, middle)
+                if away > 20 then
+                    if left < need + (away - 14) / speed + 0.4 or now - (AtlasRed.xAt or 0) < 3 then canFull = false end
+                    if t.mark and (left < (flat(from, t.spot) + away - 14) / speed + 0.4 or now - (AtlasRed.xAt or 0) < 3) then canMark = false end
+                end
+            end
         end
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         local cashAt = settings().cashat
@@ -76501,7 +76515,9 @@ AtlasRedSetup = function(o)
                 for token in pairs(o.state[1].tokens or {}) do if BOOST[tokenId(token)] then boosts = boosts + 1 end end
                 if star + boosts < 30 then return canMark and "mark" or "leave" end
             end
-            if canFull then return "full" end -- 3 marks are up already: the tokens help start the star
+            if count.star ~= nil and canMark then return "mark" end
+            if count.star ~= nil and waiting then return "wait" end
+            if canFull then return "full" end
         end
         if canMark then return "mark" end
         return "leave" -- targets you skip turn into Red Boost tokens, which build the next star
@@ -76605,8 +76621,9 @@ AtlasRedSetup = function(o)
     end
 
     ------------------------------------------------ dark flames
-    -- The Dark Scythe turns a flame dark and starts its timer over. So after an X-Flame it holds the scythe until the
-    -- flames have almost burned out, then faces them and swings: they burn nearly twice as long in the star.
+    -- The Dark Scythe turns a flame dark and starts its timer over. Every dark flame burning is one Dark Heat (up to 100,
+    -- +5% super-crit power each) and grows the star faster. So it keeps swinging at them from the start, the ones about to
+    -- go out first, and never lets the X burn down.
     local gyro, turned, holding, tendedAt = nil, nil, false, 0
     local function letGo()
         if gyro then gyro:Destroy() gyro = nil end
@@ -76632,32 +76649,33 @@ AtlasRedSetup = function(o)
         local now = os.clock()
         tendedAt = now
         if not o.shared or not settings().dark or not (AtlasRed.sawDark and now - AtlasRed.sawDark < 180) then return letGo() end
-        local since, lasts = now - (AtlasRed.xAt or -99), AtlasRed.xLasts or 6
-        local wait = tonumber(settings().darkat) or 0
-        wait = math.min(wait > 0 and wait or lasts - 1.8, lasts - 1)
-        if b.star and since < wait then
+        local since, wait = now - (AtlasRed.xAt or -99), math.min(tonumber(settings().darkat) or 0, (AtlasRed.xLasts or 6) - 1)
+        if b.star and since < wait then -- only if you set a delay in the menu
             if gyro then letGo() end
             o.shared[1].stopdig, holding = true, true
             watch()
             return
         end
         if holding then o.shared[1].stopdig, holding = nil, false end
-        local face = o.config[1].face
-        if type(face) == "table" and (face.balloons or face.gballoons or face.bubbles or face.gbubbles or face.blooms or face.center or face.fires) then return letGo() end -- your own Face Settings go first
-        -- look at the side with the most red flames that are about to go out
         local best, bestScore
-        if b.star then
+        if b.star or xMiddle() then
             for turn = 0, 11 do
                 local dx, dz, score = math.cos(turn * math.pi / 6), math.sin(turn * math.pi / 6), 0
                 for spot, f in pairs(fires) do
-                    if not f.dark then
-                        local x, z = spot.X - root.Position.X, spot.Z - root.Position.Z
-                        local d = math.sqrt(x * x + z * z)
-                        if d > 1 and d < 17 and (x * dx + z * dz) / d > 0.6 then score = score + 1 / (f.ends - now + 0.7) end
+                    local x, z = spot.X - root.Position.X, spot.Z - root.Position.Z
+                    local d = math.sqrt(x * x + z * z)
+                    if d > 1 and d < 17 and (x * dx + z * dz) / d > 0.6 then
+                        local left = f.ends - now
+                        -- red ones aren't Dark Heat yet, dark ones only need it before they go out
+                        if not f.dark then score = score + 1.5 + 1 / (left + 0.7)
+                        elseif left < 3 then score = score + (AtlasRed.darkAgain and 1.2 or 0.5) / (left + 0.7) end
                     end
                 end
-                if score > 0 and (not bestScore or score > bestScore) then best, bestScore = Vector3.new(dx, 0, dz), score end
+                -- finish the swing on one side before turning to another
+                if AtlasRed.swingAt and now - AtlasRed.swingAt.at < 0.5 and AtlasRed.swingAt.turn == turn then score = score * 1.5 end
+                if score > 0 and (not bestScore or score > bestScore) then best, bestScore, AtlasRed.swingNext = Vector3.new(dx, 0, dz), score, turn end
             end
+            if best and (not AtlasRed.swingAt or AtlasRed.swingAt.turn ~= AtlasRed.swingNext) then AtlasRed.swingAt = { turn = AtlasRed.swingNext, at = now } end
         end
         if not best then return letGo() end
         if not gyro or gyro.Parent ~= root then
@@ -76969,8 +76987,8 @@ AtlasRedMenu = function(folder, configCell)
     folder.AddLabel("Coconuts, petals, puppy ball etc. follow your normal switches")
     folder.AddSwitch("Time X-Flame With Scorching Star", nil, "redmain", "xflame")
     folder.AddSwitch("Get 3 Precise Marks Before The Star", nil, "redmain", "prep")
-    folder.AddSwitch("Turn X-Flame Dark Late (Dark Scythe)", nil, "redmain", "dark")
-    folder.AddSlider("Turn It Dark After (secs, 0 = auto)", nil, 0, 10, "redmain", "darkat")
+    folder.AddSwitch("Keep Flames Dark (Dark Scythe)", nil, "redmain", "dark")
+    folder.AddSlider("Start That After (secs, 0 = right away)", nil, 0, 10, "redmain", "darkat")
     folder.AddSwitch("Go For Targets And Precise Marks", nil, "redmain", "precise")
     folder.AddSwitch("Show Status On Screen", nil, "redmain", "overlay")
     folder.AddSwitch("Work On Blooms", nil, "redmain", "blooms")
@@ -76983,7 +77001,7 @@ AtlasRedMenu = function(folder, configCell)
         local gui = Instance.new("ScreenGui")
         gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AtlasRedStatus", false, 50
         screen = Instance.new("TextLabel")
-        screen.AnchorPoint, screen.Position, screen.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 62), UDim2.new(0, 620, 0, 40)
+        screen.AnchorPoint, screen.Position, screen.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 62), UDim2.new(0, 700, 0, 40)
         screen.BackgroundColor3, screen.BackgroundTransparency, screen.BorderSizePixel = Color3.fromRGB(15, 15, 15), 0.35, 0
         screen.TextColor3, screen.TextSize, screen.Font = Color3.fromRGB(255, 255, 255), 14, Enum.Font.GothamMedium
         screen.Visible, screen.Active, screen.Parent = false, false, gui
@@ -77010,8 +77028,8 @@ AtlasRedMenu = function(folder, configCell)
                     screen.Visible = configCell[1].redmain.enabled and configCell[1].redmain.overlay and AtlasRed.active() and true or false
                     local all = 0
                     for _ in pairs(AtlasRed.data.marks) do all = all + 1 end
-                    screen.Text = string.format("%s\nPrecise Marks %d/3 (on you x%d) | Precision x%d %ds | marks %d | targets: %d purple, %d all 3, %d missed | X %s Star %s", AtlasRed.status,
-                        AtlasRed.preciseMarks(), AtlasRed.now and AtlasRed.now.inPrecise or 0, AtlasRed.now and AtlasRed.now.precision or 0, AtlasRed.now and AtlasRed.now.precisionLeft or 0, all, s.mark, s.full, s.leave, tostring(c.xflame or "-"), tostring(c.star or "-"))
+                    screen.Text = string.format("%s\nPrecise Marks %d/3 (on you x%d) | Dark Heat x%d | Precision x%d %ds | marks %d | targets: %d purple, %d all 3, %d missed | X %s Star %s", AtlasRed.status,
+                        AtlasRed.preciseMarks(), AtlasRed.now and AtlasRed.now.inPrecise or 0, AtlasRed.now and AtlasRed.now.darkHeat or 0, AtlasRed.now and AtlasRed.now.precision or 0, AtlasRed.now and AtlasRed.now.precisionLeft or 0, all, s.mark, s.full, s.leave, tostring(c.xflame or "-"), tostring(c.star or "-"))
                 end
             end)
             task.wait(0.2)
