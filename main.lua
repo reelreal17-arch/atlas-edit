@@ -5917,7 +5917,7 @@ Auth_Stem_2668 = function(__up)
                     _pc = 11200345
                 end
             elseif _pc == 11200429 then
-                if __up[2][1].face.method ~= "BodyGyro" then
+                if __up[2][1].face.method ~= "BodyGyro" and not (AtlasPath.onPattern and AtlasPath.onPattern()) then -- patterns turn you without Shift Lock
                     _pc = 11200513
                 else
                     _pc = 11200529
@@ -6072,9 +6072,9 @@ Auth_Stem_2668 = function(__up)
                     _pc = 11200540
                 end
             elseif _pc == 11200531 then
-                r5.MaxTorque = Vector3.new(0, math.huge, 0)
                 r2 = r1.Position
                 r3 = r31.v.Position
+                r5.MaxTorque = Vector3.new(0, AtlasPath.wrongWay and AtlasPath.wrongWay(r2, r3) and 0 or math.huge, 0)
                 r1 = CFrame.new(r2, r3)
                 r5.CFrame = r1
                 _pc = 11200423
@@ -74635,12 +74635,33 @@ AtlasPathSetup = function(o)
         return hub, -1
     end
     local turned -- the humanoid whose auto-turn is off
+    local paused = false -- Atlas's Face Settings are paused by this
+    local function pauseAtlas(on)
+        if on then
+            o.shared[1].stopface, paused = true, true
+        elseif paused then
+            o.shared[1].stopface, paused = nil, false
+        end
+    end
+    -- Is one of Atlas's own Face Settings switched on? They work together with the pattern on "Auto" and "Off".
+    local function atlasFaces()
+        local mode, face = settings().face, o.config[1].face
+        if type(face) ~= "table" or (mode ~= "Off" and mode ~= "Auto (Mains Only)") then return false end
+        return (face.balloons or face.gballoons or face.bubbles or face.gbubbles or face.blooms or face.center or face.fires) and true or false
+    end
+    local function noAutoTurn()
+        local humanoid = o.humanoid()
+        if not humanoid then return end
+        if turned and turned ~= humanoid then pcall(function() turned.AutoRotate = true end) end
+        turned = humanoid
+        humanoid.AutoRotate = false
+    end
     local function stopFacing()
         if gyro then
             gyro:Destroy()
             gyro = nil
-            if o.shared[1] then o.shared[1].stopface = nil end
         end
+        pauseAtlas(false)
         if turned then
             pcall(function() turned.AutoRotate = true end)
             turned = nil
@@ -74650,6 +74671,7 @@ AtlasPathSetup = function(o)
     -- Shift Lock turns you to the camera, so switch it off. Until it's off, point the camera the right way too.
     local lockTried = 0
     local function handleLock(root)
+        if not look then return end
         local input = game:GetService("UserInputService")
         local locked = input.MouseBehavior == Enum.MouseBehavior.LockCenter
             or input.MouseIcon == "rbxasset://textures/MouseLockedCursor.png"
@@ -74676,18 +74698,32 @@ AtlasPathSetup = function(o)
             if not inside or os.clock() > busyUntil + 10 or current() ~= path then root = nil end
         end
         if not root then return stopFacing() end
+        -- Atlas's Face Settings go first when they have something to look at
+        if atlasFaces() then
+            pauseAtlas(false)
+            local theirs = o.shared[1].gyro
+            if theirs and theirs.Parent ~= root then o.shared[1].gyro, theirs = nil, nil end -- left over from before a respawn
+            if theirs and theirs.MaxTorque.Y > 0 then
+                if gyro then
+                    gyro:Destroy()
+                    gyro = nil
+                end
+                look = theirs.CFrame.LookVector
+                noAutoTurn()
+                pcall(handleLock, root)
+                look = nil
+                return
+            end
+        else
+            pauseAtlas(true)
+        end
         local spot, side = faceSpot(path, root.Position)
         if not spot then return stopFacing() end
         local dx, dz = (spot.X - root.Position.X) * side, (spot.Z - root.Position.Z) * side
         if dx * dx + dz * dz > 25 or not look then look = Vector3.new(dx, 0, dz) end -- keep direction when right on the spot
         if look.X == 0 and look.Z == 0 then return end
         -- Without this Roblox keeps turning you the way you walk, like into the wall
-        local humanoid = o.humanoid()
-        if humanoid then
-            if turned and turned ~= humanoid then pcall(function() turned.AutoRotate = true end) end
-            turned = humanoid
-            humanoid.AutoRotate = false
-        end
+        noAutoTurn()
         if not gyro or gyro.Parent ~= root then
             if gyro then gyro:Destroy() end
             gyro = Instance.new("BodyGyro")
@@ -74697,9 +74733,15 @@ AtlasPathSetup = function(o)
             gyro.MaxTorque = Vector3.new(0, math.huge, 0)
             gyro.Parent = root
         end
-        o.shared[1].stopface = true -- pauses Atlas's own Face Settings while this is on
         gyro.CFrame = CFrame.new(root.Position, root.Position + look)
         pcall(handleLock, root)
+    end
+    AtlasPath.onPattern = function() return current() ~= nil end
+    -- Mains only look at things that are out in the field, never back at the wall
+    AtlasPath.wrongWay = function(from, to)
+        local path = current()
+        if not path or not path.look or settings().face == "Off" then return false end
+        return (to.X - from.X) * path.look.X + (to.Z - from.Z) * path.look.Z <= 0
     end
     -- True while a pattern is choosing where you face, so Atlas doesn't turn Shift Lock on
     AtlasPath.facing = function()
