@@ -74452,8 +74452,9 @@ AtlasPathSetup = function(o)
 
     ------------------------------------------------ what the collector is allowed to see
     local BUCKETS = {
-        showers = "Star Showers",
-        coconuts = "Coconuts",
+        showers = "timed", -- showers and coconuts are handled below so it never stands waiting for them
+        coconuts = "timed",
+        puppyball = "Puppy Ball",
         combococonuts = "Combo Coconuts",
         dupedtokens = "Digital Tokens",
         dupedbear = "Digital Tokens",
@@ -74464,8 +74465,7 @@ AtlasPathSetup = function(o)
         tokenlink = "tokens",
     }
     local TOGGLES = {
-        farmshowers = "Star Showers",
-        farmcoconuts = "Coconuts",
+        farmshowers = "never", farmcoconuts = "never",
         farmcombococonuts = "Combo Coconuts",
         farmdupedtokens = "Digital Tokens",
         farmfuzzbombs = "Fuzz Bombs",
@@ -74473,10 +74473,11 @@ AtlasPathSetup = function(o)
         farmprecise = "Precise",
         farmprecisemark = "Precise",
         farmblooms = "never", farmleaves = "never", farmclouds = "never", farmfires = "never",
-        farmtriangulate = "never", farmpuppyball = "never", autoxflame = "never", autoscorchingstar = "never",
+        farmtriangulate = "never", autoxflame = "never", autoscorchingstar = "never",
     }
 
-    local function spotOf(key)
+    local function spotOf(key, value)
+        if (type(key) == "number" or type(key) == "string") and value ~= nil then key = value end -- stored by ID
         local kind = type(key)
         if kind == "table" then return key.Position end
         if kind == "number" or kind == "string" or kind == "boolean" then return nil end
@@ -74498,12 +74499,13 @@ AtlasPathSetup = function(o)
 
     local active -- the path being walked right now
     local returning = false -- on the way back to where it left the path
-    local function allowed(bucket, key)
-        local position = spotOf(key)
+    local function allowed(bucket, key, value)
+        local position = spotOf(key, value)
         if not position then return false end
         if bucket == "combococonuts" and active.alwaysCombo then return true end -- alts: anywhere in the field
         local cfg = settings()
-        if pathDistance(active, position.X, position.Z) > cfg.leash then return false end
+        local ball = bucket == "puppyball" -- mains chase the ball anywhere but the X areas
+        if not ball and pathDistance(active, position.X, position.Z) > cfg.leash then return false end
         if cfg.nogo then
             for _, r in ipairs(active.nogo) do
                 if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
@@ -74512,7 +74514,7 @@ AtlasPathSetup = function(o)
             end
         end
         local me = o.root().Position
-        if not straightOk(active, me, position, cfg.leash) then return false end
+        if not ball and not straightOk(active, me, position, cfg.leash) then return false end
         if BUCKETS[bucket] == "tokens" then
             if returning then return false end
             local dx, dz = position.X - me.X, position.Z - me.Z
@@ -74528,9 +74530,10 @@ AtlasPathSetup = function(o)
             local kind = BUCKETS[bucket]
             if not kind or not active or type(real) ~= "table" then return real end
             local out = {}
-            if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo) or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
+            if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo)
+                or (bucket == "puppyball" and active.face and settings().puppy) or (kind == "tokens" and (choice("All Tokens") or choice("Priority Tokens"))) then
                 for key, value in pairs(real) do
-                    if allowed(bucket, key) then out[key] = value end
+                    if allowed(bucket, key, value) then out[key] = value end
                 end
             end
             return out
@@ -74541,6 +74544,7 @@ AtlasPathSetup = function(o)
         __index = function(_, key)
             local kind = TOGGLES[key]
             if key == "farmcombococonuts" and active and active.alwaysCombo then return true end
+            if key == "farmpuppyball" then return active ~= nil and active.face == true and settings().puppy == true end
             if key == "comboamount" and active and active.alwaysCombo then return 0 end -- no combo limit for alts
             if kind then return choice(kind) end
             return o.config[1].autofarm[key]
@@ -74552,6 +74556,34 @@ AtlasPathSetup = function(o)
             return o.config[1][key]
         end,
     })
+    ------------------------------------------------ showers and coconuts: leave the path just in time
+    local FALL = { showers = 1.9, coconuts = 2.4 }
+    local firstSeen = setmetatable({}, { __mode = "k" })
+    local finished = setmetatable({}, { __mode = "k" })
+
+    local function nextFalling(root, speed)
+        local bestKey, bestSpot, bestLand
+        for bucket, seconds in pairs(FALL) do
+            local on = choice(bucket == "showers" and "Star Showers" or "Coconuts")
+            for key, value in pairs(on and o.state[1][bucket] or {}) do
+                firstSeen[key] = firstSeen[key] or os.clock()
+                local started = type(key) == "table" and key.Start or value
+                local old = type(started) == "number" and os.time() - started > seconds + 1
+                if not finished[key] and not old and allowed(bucket, key, value) then
+                    local spot = spotOf(key, value)
+                    local land = firstSeen[key] + seconds
+                    local left = land - os.clock()
+                    local travel = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2) / speed
+                    -- go only when it's time to: not if it can't make it, and not early
+                    if left > -0.1 and travel <= left + 0.35 and left - travel <= 0.6 and (not bestLand or land < bestLand) then
+                        bestKey, bestSpot, bestLand = key, spot, land
+                    end
+                end
+            end
+        end
+        return bestKey, bestSpot, bestLand
+    end
+
     local collect = o.makeCollector({ seenConfig }, { seenState })
 
     ------------------------------------------------ facing
@@ -74677,6 +74709,28 @@ AtlasPathSetup = function(o)
     ------------------------------------------------ walking
     local walk = { id = nil, index = 1, last = 0 }
 
+    -- While Atlas waits on something (like a digital token charging), move in a small circle on that spot
+    local waiting, circleAt, circleTo, circleNext = false, nil, nil, 0
+    local function around(middle, from)
+        local turn = math.atan2(from.Z - middle.Z, from.X - middle.X) + math.rad(100) -- always a bit ahead, so it never arrives
+        return Vector3.new(middle.X + math.cos(turn) * 2, middle.Y, middle.Z + math.sin(turn) * 2)
+    end
+    local function keepMoving()
+        local root, humanoid = o.root(), o.humanoid()
+        if not waiting or not root or not humanoid then circleAt, circleTo = nil, nil return end
+        local goal = humanoid.WalkToPoint
+        if circleTo and (goal - circleTo).Magnitude > 0.1 then circleAt, circleTo = nil, nil end -- Atlas picked a new spot
+        if not circleAt then
+            if math.sqrt((goal.X - root.Position.X) ^ 2 + (goal.Z - root.Position.Z) ^ 2) > 2 then return end
+            circleAt = goal
+        end
+        if os.clock() < circleNext then return end
+        circleNext = os.clock() + 0.03
+        circleTo = around(circleAt, root.Position)
+        humanoid:MoveTo(circleTo)
+    end
+    AtlasPath.keepMoving = keepMoving
+
     -- Does one leg of the path. Returns true if a pattern is on for this field.
     AtlasPath.step = function(context)
         local path = current()
@@ -74695,13 +74749,30 @@ AtlasPathSetup = function(o)
             return math.sqrt((point.X - root.Position.X) ^ 2 + (point.Z - root.Position.Z) ^ 2)
         end
         local speed = math.max(humanoid.WalkSpeed, 8)
-        local giveUp = flat(target) / speed + 1.5
-        local walked, nextLook, nextMove, collected = 0, 0, 0, 0
+        local giveUp = flat(walk.resume or target) / speed + 1.5
+        local began, walked, nextLook, nextMove = os.clock(), 0, 0, 0
+
+        -- Called after it left the path for something
+        local function cameBack(leftAt)
+            nextMove, walked = 0, 0
+            if not walk.resume and flat(leftAt) > 2.2 then walk.resume = leftAt end
+            if walk.resume and not straightOk(path, root.Position, walk.resume, settings().leash) then
+                if path.face then -- mains always go back to the spot they left
+                    giveUp = flat(walk.resume) / speed + 1.5
+                    return
+                end
+                local _, nearest = pathDistance(path, root.Position.X, root.Position.Z)
+                walk.index, walk.resume = nearest, nil
+                target = path.points[walk.index]
+            end
+            giveUp = flat(walk.resume or target) / speed + 1.5
+        end
 
         while true do
             busyUntil = os.clock() + 8
             root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then break end
+            speed = math.max(humanoid.WalkSpeed, 8)
             -- After a pickup, go back to the exact spot it left first, then carry on in order
             if walk.resume and (flat(walk.resume) < 2.2 or walked > giveUp) then
                 walk.resume, walked, nextMove = nil, 0, 0
@@ -74710,33 +74781,67 @@ AtlasPathSetup = function(o)
             returning = walk.resume ~= nil
             if not walk.resume and (flat(target) < 2.2 or walked > giveUp) then
                 walk.index = nextPoint(path, walk.index, root.Position)
-                break
-            end
-            local now, leftAt = os.clock(), root.Position
-            if now >= nextLook then
-                local ask = {}
-                for key, value in pairs(context or {}) do ask[key] = value end
-                ask.skipoverlap = true
-                collect(ask)
-                nextLook = os.clock() + 0.12
-                if os.clock() - now > 0.02 then -- it went and got something
-                    nextMove, walked, collected = 0, 0, collected + 1
-                    if not walk.resume and flat(leftAt) > 2.2 then walk.resume = leftAt end
-                    if walk.resume and not straightOk(path, root.Position, walk.resume, settings().leash) then
-                        local _, nearest = pathDistance(path, root.Position.X, root.Position.Z)
-                        walk.index, walk.resume = nearest, nil
-                        break
-                    end
-                    giveUp = flat(walk.resume or target) / speed + 1.5
-                    if collected >= 4 then break end -- let Atlas check converting, quests and so on
-                end
+                target, walked, nextMove = path.points[walk.index], 0, 0
+                giveUp = flat(target) / speed + 1.5
             end
             if os.clock() >= nextMove then
                 local aim = walk.resume or target
                 humanoid:MoveTo(Vector3.new(aim.X, root.Position.Y, aim.Z))
-                nextMove = os.clock() + 0.5
+                nextMove = os.clock() + 0.25
             end
-            walked = walked + RunService.Heartbeat:Wait()
+            -- Every few seconds let Atlas check converting, quests and so on. It's already walking to the next point.
+            if os.clock() - began > 4 then break end
+
+            local now, leftAt = os.clock(), root.Position
+            if now >= nextLook then
+                nextLook = now + 0.1
+                local key, spot, land = nextFalling(root, speed)
+                if key then
+                    while os.clock() < land + 0.1 do
+                        root, humanoid = o.root(), o.humanoid()
+                        if not root or not humanoid or humanoid.Health <= 0 then break end
+                        busyUntil = os.clock() + 8
+                        local aim = spot
+                        if flat(spot) < 2.5 then aim = around(spot, root.Position) end -- there already: circle instead of standing
+                        humanoid:MoveTo(Vector3.new(aim.X, root.Position.Y, aim.Z))
+                        RunService.Heartbeat:Wait()
+                    end
+                    finished[key] = true
+                    root, humanoid = o.root(), o.humanoid()
+                    if not root or not humanoid then break end
+                    cameBack(leftAt)
+                else
+                    local ask = {}
+                    for name, value in pairs(context or {}) do ask[name] = value end
+                    ask.skipoverlap = true
+                    -- Atlas collects in its own thread, so a shower or coconut that's about to land can interrupt it
+                    local done, ok, problem = false, true, nil
+                    waiting = true
+                    local thread = task.spawn(function()
+                        ok, problem = pcall(collect, ask)
+                        done = true
+                    end)
+                    while not done do
+                        RunService.Heartbeat:Wait()
+                        busyUntil = os.clock() + 8
+                        local at, body = o.root(), o.humanoid()
+                        if not at or not body or body.Health <= 0 or current() ~= path or nextFalling(at, speed) then
+                            if not done then task.cancel(thread) end
+                            nextLook = 0
+                            break
+                        end
+                    end
+                    waiting = false
+                    if done and not ok then error(problem, 0) end
+                    if os.clock() - now > 0.02 then -- it went and got something
+                        root, humanoid = o.root(), o.humanoid()
+                        if not root or not humanoid then break end
+                        cameBack(leftAt)
+                    end
+                end
+            else
+                walked = walked + RunService.Heartbeat:Wait()
+            end
         end
         returning = false
         walk.last = os.clock()
@@ -74753,6 +74858,7 @@ AtlasPathSetup = function(o)
         local atlasGui = _G.atlas
         while env.AtlasPathRun == runId and _G.atlas == atlasGui do
             pcall(updateFacing)
+            pcall(keepMoving)
             pcall(draw)
             RunService.Heartbeat:Wait()
         end
@@ -74787,6 +74893,7 @@ AtlasPathMenu = function(folder, configCell)
         "Auto (Mains Only)", "Out From Plate", "Toward Field Center", "Away From Field Center", "Off",
     }, nil, nil, "pathpatterns", "face")
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
+    folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
 end
@@ -75250,7 +75357,7 @@ AtlasBSS_Main = function(...)
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, show = false, face = "Auto (Mains Only)",
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
