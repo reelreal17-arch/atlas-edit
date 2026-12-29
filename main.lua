@@ -74814,8 +74814,65 @@ AtlasPathSetup = function(o)
         end)
     end
     AtlasPath.petalsWork = petalsWork
+
+    ------------------------------------------------ mains: the first coconut of every combo
+    -- Only the one who dropped it can see the first one, so the alts can't get it. The rest of the combo is theirs.
+    local drops, comboEnds, lowestPoints, comboHeard = {}, -math.huge, 1, false
+    local function comboSeen(id, spot, points, lasts)
+        if drops[id] then return end
+        local now = os.clock()
+        local first
+        if points then
+            first = points <= lowestPoints -- a new combo starts at 0 or 1 points, whichever this game counts from
+            lowestPoints = math.min(lowestPoints, points)
+        else
+            first = now > comboEnds + 1 -- no number on it: first if there was no other one just before
+        end
+        comboEnds = math.max(comboEnds, now + lasts)
+        drops[id] = { spot = spot, ends = now + lasts, first = first, coconut = true }
+    end
+    pcall(function()
+        local env = (getgenv and getgenv()) or _G
+        table.insert(env.AtlasPathEvents, game:GetService("ReplicatedStorage").Events.LocalFX.OnClientEvent:Connect(function(_, d)
+            if type(d) == "table" and d.Combo and d.Friendly and d.Pos and d.Radius == 13 then
+                comboHeard = true
+                comboSeen(d, d.Pos, tonumber(d.Points), tonumber(d.Dur) or 3)
+            end
+        end))
+    end)
+    local function findFirstDrop(path, root)
+        if not path.face or settings().firstcombo == false then return nil end
+        if not comboHeard then -- the game didn't announce any yet: use Atlas's own list
+            for key, value in pairs(o.state[1].combococonuts or {}) do
+                local spot = not drops[key] and spotOf(key, value)
+                if spot then
+                    local points = type(key) == "table" and tonumber(key.Points) or nil
+                    if type(key) ~= "table" then
+                        pcall(function() points = tonumber(key.GuiAttach.Gui.TextLabel.Text:match("%d+")) end)
+                    end
+                    comboSeen(key, spot, points, 3)
+                end
+            end
+        end
+        local now, best = os.clock(), nil
+        local humanoid = o.humanoid()
+        local speed = math.max(humanoid and humanoid.WalkSpeed or 16, 8)
+        for id, drop in pairs(drops) do
+            if now > drop.ends + 0.25 then
+                if now > drop.ends + 5 then drops[id] = nil end -- kept a bit so Atlas's list can't bring it back
+            elseif drop.first and not drop.skip and math.abs(drop.spot.X - path.center.X) < path.halfX + 8
+                and math.abs(drop.spot.Z - path.center.Z) < path.halfZ + 8 then
+                local away = math.sqrt((drop.spot.X - root.Position.X) ^ 2 + (drop.spot.Z - root.Position.Z) ^ 2)
+                -- leaves a little early, this one can't be missed
+                if drop.ends - math.max(0, away - 3) / speed - now < 0.6 and (not best or drop.ends < best.ends) then best = drop end
+            end
+        end
+        return best
+    end
     -- The next petal it has to leave for now. Earliest one first, and none it can't reach in time.
     local function findPetal(path, root)
+        local drop = findFirstDrop(path, root) -- before petals and everything else
+        if drop then return drop end
         if not petalsWork or settings().petalsfirst == false then return nil end
         local humanoid = o.humanoid()
         local speed = math.max(humanoid and humanoid.WalkSpeed or 16, 8)
@@ -75877,7 +75934,7 @@ AtlasPathSetup = function(o)
             local quiet = path.straight and now < gain.quiet
             if quiet then frog, prize, combo, duped = nil, nil, false, nil end
             local petal = findPetal(path, root)
-            doing = petal and "petal" or frog and "frog token" or duped and "duped token" or prize and "priority token"
+            doing = petal and (petal.coconut and "first combo coconut" or "petal") or frog and "frog token" or duped and "duped token" or prize and "priority token"
                 or bubble and "bubble" or ball and "puppy ball" or combo and "combo coconut" or quiet and "just walking"
                 or path.side and "farming its side" or "walking to point " .. walk.index
             if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
@@ -75998,7 +76055,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "12/29-C"
+    local BUILD = "12/29-D"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -76069,6 +76126,7 @@ AtlasPathMenu = function(folder, configCell)
         "All Tokens", "Priority Tokens", "Star Showers", "Coconuts", "Combo Coconuts",
         "Digital Tokens", "Precise", "Fuzz Bombs", "Petals",
     }, nil, nil, "pathpatterns", "collect", { Multiple = true })
+    folder.AddSwitch("Main Gets First Combo Coconut", nil, "pathpatterns", "firstcombo")
     folder.AddSwitch("Go For Every Petal", nil, "pathpatterns", "petalsfirst")
     folder.AddSwitch("Skip Honey Tokens", nil, "pathpatterns", "nohoney")
     folder.AddSlider("Max Studs Off Path", nil, 3, 60, "pathpatterns", "leash")
@@ -78216,7 +78274,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, nohoney = true, petalsfirst = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",

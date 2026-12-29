@@ -16,6 +16,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - My Patterns: duped tokens come before bubbles and other tokens, and get fully charged before it leaves
 - "Go For Every Petal": patterns leave for each petal in the field in time to catch it when it lands
 - Alts that stay on one spot for 5 seconds find a way out by themselves; status text on screen shows what the pattern is doing
+- "Main Gets First Combo Coconut": mains drop everything for the first coconut of each combo, anywhere in the field
 - Farm Near Position: each alt only takes combo coconuts and fuzz bombs on its own side
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen
