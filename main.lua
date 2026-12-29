@@ -76087,7 +76087,7 @@ AtlasRedSetup = function(o)
                     if (c.spot.X - x) ^ 2 + (c.spot.Z - z) ^ 2 <= c.reach ^ 2 then score = score + c.worth break end
                 end
                 local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
-                score = score - (mode == "ready" and math.max(0, out - 15) * 0.15 or out * 0.008)
+                score = score - ((mode == "ready" or b.star) and math.max(0, out - 5) * 0.08 or out * 0.008) -- a star is built from the middle, where the whole X fits
                 local cell = { spot = Vector3.new(x, root.Position.Y, z), score = score, near = near, covered = covered > 0 or not next(marks) }
                 table.insert(grid, cell)
                 local pull = score - flat(cell.spot, root.Position) * 0.015
@@ -76096,7 +76096,7 @@ AtlasRedSetup = function(o)
             end
         end
         -- Going to another mark has to be clearly better. Settling into the middle of the flames around here doesn't.
-        local need = bestSpot and flat(best.spot, bestSpot) <= 14 and 0.15 or preciseMarks() > 0 and 3 or 0.8
+        local need = bestSpot and flat(best.spot, bestSpot) <= 14 and 0.3 or preciseMarks() > 0 and 3 or 0.8
         if not old or bestScore > old + need then bestSpot = best.spot end
         AtlasRed.homeFlames = 0
         for _, cell in ipairs(grid) do if cell.spot.X == bestSpot.X and cell.spot.Z == bestSpot.Z then AtlasRed.homeFlames = cell.near end end
@@ -76145,7 +76145,7 @@ AtlasRedSetup = function(o)
         local best, bestScore = nil, 0
         local anyMark, precise = next(marks) ~= nil, {}
         for _, m in pairs(marks) do if m.kind == "precise" then table.insert(precise, m) end end
-        local function consider(key, spot, value, wait, reach, big, stray)
+        local function consider(key, spot, value, wait, reach, big, stray, roam)
             if skipped[key] and os.clock() < skipped[key] then return end
             if math.abs(spot.X - zone.Position.X) > zone.Size.X / 2 or math.abs(spot.Z - zone.Position.Z) > zone.Size.Z / 2 then return end
             if anyMark and not big then
@@ -76164,7 +76164,7 @@ AtlasRedSetup = function(o)
                 if not inside then return end
             end
             if anyMark and not big and home then
-                if flat(spot, home) > ((b.star or #precise > 0) and 14 or 24) then return end
+                if flat(spot, home) > (roam or b.star and 9 or value >= 3 and 24 or 10) then return end
                 local _, midway = markWorth((spot.X + root.Position.X) / 2, (spot.Z + root.Position.Z) / 2)
                 if midway == 0 then value = value * (b.star and 0.35 or 0.5) end -- the walk there would be outside the marks
             end
@@ -76190,19 +76190,21 @@ AtlasRedSetup = function(o)
                     elseif hold then value = value + 3 end
                 end
                 -- X-Flame should go off right as the star starts, and again in it, so battle tokens (Focus most) come first
-                local x, rush, step = settings().xflame and count.xflame or nil, false, nil
-                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or plan and x < 21) then
+                local x, step, roam = settings().xflame and count.xflame or nil, nil, nil
+                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or plan and x < 18) then
                     value = value + (id == FOCUS and 6 or 4)
-                    step = 6
-                    -- the last ones have to be picked up inside the marks, that's where the X appears
-                    if b.star and x >= 15 and x < 23 then rush, value = true, value + 4 end
+                    -- Until the star has had its X-Flame it runs for them (the last ones close by, that's where the X appears).
+                    -- After that it stays put and only takes what's near.
+                    local first = b.star and (AtlasRed.xAt or 0) < os.clock() - b.starAge - 1
+                    step, roam = 4, b.star and (first and (x >= 22 and 12 or 28) or 11) or nil
                 end
                 local bear = BEARS[id] == true
                 if bear then value = (b.star or (count.star or 0) >= 26) and not b.morph and 10 or 2 end -- morph is wasted before the star
-                rush = rush or bear and value == 10
+                local rush = bear and value == 10
                 if id == PRECISE then value = 40 end -- makes the targets, and so the Precise Marks: worth leaving for from anywhere
                 if id == FOCUS and value > 0 and (b.focus or 0) < 10 then value = math.max(value, 6) end
-                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or rush, step) end -- otherwise it stays in the marks
+                if b.star and value < 3 then value = 0 end -- in a star, small tokens aren't worth moving for
+                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or rush, step, roam) end -- otherwise it stays in the marks
             end
         end
         for bucket, info in pairs(EXTRAS) do
@@ -76225,7 +76227,7 @@ AtlasRedSetup = function(o)
                         local caught = math.max(travel, petal.ends - now - 0.6) -- it has to fall first
                         if travel <= petal.ends - now + 0.2 and caught - travel < 0.5 and left - caught < 4.5 then
                             -- keeping a stack alive is worth a few steps out of the marks, starting a new one isn't
-                            consider(key, petal.spot, left > 0 and worth + 12 or worth, 0, 4, left > 0 and travel < 0.6, 6)
+                            consider(key, petal.spot, left > 0 and worth + 12 or worth, 0, 4, left > 0 and travel < (b.star and 0.3 or 0.6), 6, b.star and 14 or nil)
                         end
                     end
                 end
@@ -76381,22 +76383,22 @@ AtlasRedSetup = function(o)
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         local cashAt = settings().cashat
         local lineUp = b.morph or b.inspire > 0
-        local near = b.star or (count.star or 0) >= PREP
-        local xflame = settings().xflame and count.xflame or nil
-        -- The star is big: a line up with a fairly full bag is worth more than a new mark
-        if canFull and b.big and bag >= cashAt and (held >= 3 or held >= 2 and lineUp and b.starAge >= 35) then return "cash" end
-        -- Precision (all 3 targets): build it to x10 before the star is close, then refresh it before it runs out
         local gap = math.clamp((AtlasRed.targetGap or 8) * 1.4 + 2, 8, 25)
-        local star = count.star or 0
-        local wantFull = b.precision >= 3 and b.precisionLeft < gap
-            or not near and (b.precision < 10 or b.precisionLeft < 25)
-            or near and not b.star and star < 25 and b.precision < 8
-        if wantFull and canFull then return bag >= cashAt and (held >= 3 or not near) and "cash" or "full" end
-        if waiting and held < 3 then return "wait" end
-        -- Coming up to a star and during it: 3 Precise Marks
-        if canMark and held < 3 then return "mark" end
-        -- Already 3 marks: all 3 targets give 3 Focus tokens, which push X-Flame along
-        if canFull then return bag >= cashAt and not (near and xflame and xflame < 21) and "cash" or "full" end
+        if b.star then
+            -- All 3 with every buff up is where the honey is: they empty the bag when you're shot on the last one
+            local up = preciseMarks(1)
+            local grown = b.big or b.starAge >= 12
+            if grown and canFull and bag >= cashAt and (up >= 2 or up >= 1 and (lineUp or b.starAge >= 25)) then return "cash" end
+            if waiting and held < 3 then return "wait" end
+            if canMark and held < 3 then return "mark" end
+            if canFull then return "cash" end
+        else
+            -- Before the star all 3 only give tokens and Precision, so the purple one alone comes first
+            if canFull and held >= 2 and b.precision >= 5 and b.precisionLeft < gap then return "full" end
+            if waiting and held < 3 then return "wait" end
+            if canMark and held < 3 then return "mark" end
+            if canFull then return "full" end -- 3 marks are up already: the tokens help start the star
+        end
         if canMark then return "mark" end
         return "leave" -- targets you skip turn into Red Boost tokens, which build the next star
     end
@@ -76435,6 +76437,10 @@ AtlasRedSetup = function(o)
         end
         local left = smiley.ends - now
         local lastCall = left < flat(smiley.spot, from) / speed + 2.5
+        if smiley.worth == 0 then -- outside every mark it's worth next to nothing. Wait for a mark there, or let it go.
+            AtlasRed.smileyWaiting = true
+            return nil
+        end
         if b.star then
             if bear and not b.morph and b.starAge >= 8 and left > flat(bear.spot, from) / speed + flat(bear.spot, smiley.spot) / speed + 3.5 then
                 AtlasRed.smileyWaiting = true
@@ -76449,7 +76455,6 @@ AtlasRedSetup = function(o)
         if lastCall then return smiley end
         AtlasRed.smileyWaiting = (count.star or 0) >= 15 -- a star is coming, save it
         if AtlasRed.smileyWaiting then return nil end
-        if smiley.worth == 0 and next(marks) then return nil end -- no marks there yet, one may still come up
         return smiley
     end
 
@@ -76669,7 +76674,7 @@ AtlasRedSetup = function(o)
             end
 
             local star, xflame = count.star, count.xflame
-            local hold = settings().xflame and not b.star and xflame ~= nil and xflame >= 21 and star ~= nil and star >= 10
+            local hold = settings().xflame and not b.star and xflame ~= nil and xflame >= 18 and star ~= nil and star >= 8
             local mode = hold and star >= 24 and "ready" or nil
             -- Getting ready: "wait" = keep the star from starting, "go" = everything is up, start it
             local plan
@@ -76680,7 +76685,7 @@ AtlasRedSetup = function(o)
                     local waited = os.clock() - prepSince
                     AtlasRed.waited = waited
                     local fresh = preciseMarks(8)
-                    local xReady = not settings().xflame or xflame ~= nil and xflame >= 18
+                    local xReady = not settings().xflame or xflame ~= nil and xflame >= 16
                     local fine = fresh >= 3 and (xReady or waited > 20) or fresh >= 2 and xReady and waited > 12 or waited > 25
                     plan = fine and "go" or "wait"
                 end
@@ -76718,10 +76723,10 @@ AtlasRedSetup = function(o)
                     end
                 end
             end
-            local calm = plan == "wait" or hold and xflame >= 21 -- no side trips right before the star, they pick up tokens on the way
+            local calm = plan == "wait" or hold and xflame >= 18 -- no side trips right before the star, they pick up tokens on the way
             if not aim and not circle and not calm and atlas("farmshowers") then
                 local key, spot, land = pickShower(root, speed, b)
-                if key and spot then
+                if key and spot and not (b.star and home and flat(spot, home) > 14) then
                     if flat(spot, root.Position) < 2.5 then circle = spot else aim = spot end
                     doing = "Star shower"
                 end
@@ -76729,7 +76734,7 @@ AtlasRedSetup = function(o)
             if not aim and not circle and not calm then
                 local convert = o.config[1].convert or {}
                 local cash = convert.coconut and bag >= (convert.coconutAt or 100)
-                if cash or atlas("farmcoconuts") then
+                if cash or atlas("farmcoconuts") and not b.star then
                     local spot = pickCoconut("coconuts", root, speed, b, cash)
                     if spot then
                         if flat(spot, root.Position) < 3 then circle = spot else aim = spot end
@@ -76758,7 +76763,8 @@ AtlasRedSetup = function(o)
             end
             -- 4. The best marks and flames
             if not aim and not circle and home then
-                if AtlasRed.homeFlames >= 4 then -- in flames: stand in the middle of them, not from one to the next
+                -- Bees collect faster when you stay put, so it only walks around when there are no marks to stand in
+                if AtlasRed.homeFlames >= 4 or b.star or next(marks) then
                     if flat(home, root.Position) < 1.5 then circle = home else aim = home end
                 else
                     aim = flat(home, root.Position) > 18 and home or patrol(root, home)
@@ -76767,7 +76773,7 @@ AtlasRedSetup = function(o)
             end
             -- Getting ready: walk around battle tokens when X-Flame is about to go off, and around boost tokens while
             -- the star has to wait, instead of over them
-            local noBattle, noBoost = hold and xflame >= 21, plan == "wait"
+            local noBattle, noBoost = hold and xflame >= 18, plan == "wait"
             if (noBattle or noBoost) and (aim or circle) then
                 local to, near = aim or circle, {}
                 for token in pairs(o.state[1].tokens or {}) do
