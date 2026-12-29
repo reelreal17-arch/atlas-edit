@@ -75877,7 +75877,7 @@ AtlasRedSetup = function(o)
         local id = tostring(d.Icon or ""):match("%d+") or ""
         local lasts = 12
         pcall(function() lasts = d.EndTime - workspace.ServerTime.Value end)
-        digital[d.ID] = { spot = d.Pos, kind = id == SMILEY and "smiley" or BEARS[id] and "bear" or id == PRECISE and "precise" or id == LINK and "link" or "token", ends = os.clock() + math.clamp(lasts, 1, 60) }
+        digital[d.ID] = { spot = d.Pos, kind = id == SMILEY and "smiley" or BEARS[id] and "bear" or id == INSPIRE and "inspire" or id == PRECISE and "precise" or id == LINK and "link" or "token", ends = os.clock() + math.clamp(lasts, 1, 60) }
     end
     AtlasRed.onPetalGone = function(id) if id ~= nil then petals[id] = nil end end
     AtlasRed.onDigitalGone = function(d)
@@ -75972,7 +75972,7 @@ AtlasRedSetup = function(o)
     end
     AtlasRed.buffs = function()
         local cell = o.buffs[1]
-        local b = { precision = 0, precisionLeft = 0, heat = 0, inspire = 0, morph = false, star = cell["Scorching Star Aura"] and true or false }
+        local b = { precision = 0, precisionLeft = 0, heat = 0, inspire = 0, inspireLeft = 0, morphLeft = 0, morph = false, star = cell["Scorching Star Aura"] and true or false }
         pcall(function()
             b.precision = tonumber(cell.Precision.Text.Text:match("%d+")) or 1
             b.precisionLeft = cell.Precision.Percent.Size.Y.Scale * 60
@@ -75980,11 +75980,14 @@ AtlasRedSetup = function(o)
         pcall(function() b.heat = cell.Flame.Size.Y.Scale end)
         starSince = b.star and (starSince or os.clock()) or nil
         b.starAge = starSince and os.clock() - starSince or 0
-        if cell.Bear then b.morph = true end
+        if cell.Bear then b.morph, b.morphLeft = true, 15 end
         if tiles then
             pcall(function()
                 for name, tile in pairs(tiles) do
-                    if type(name) == "string" and name:find("Bear Morph") and name ~= "Gummy Bear Morph" then b.morph = true end
+                    if type(name) == "string" and name:find("Bear Morph") and name ~= "Gummy Bear Morph" then
+                        local left = 30 - (serverNow() - (tile.TimerStart or 0))
+                        b.morph, b.morphLeft = true, left > 0 and left <= 31 and left or 15
+                    end
                 end
                 b.focus = tiles.Focus and tiles.Focus.Combo or 0
                 local left = tiles.Focus and 20 - (serverNow() - (tiles.Focus.TimerStart or 0)) or 99
@@ -75993,7 +75996,7 @@ AtlasRedSetup = function(o)
                 local cloud = tiles["Cloud Boost+"] or tiles["Cloud Boost"]
                 b.cloudy = cloud and serverNow() - (cloud.TimerStart or 0) < 3 or false
                 local inspire = tiles.Inspire
-                if inspire and serverNow() - (inspire.TimerStart or 0) < 5 then b.inspire = inspire.Combo or 1 end
+                if inspire and serverNow() - (inspire.TimerStart or 0) < 5 then b.inspire, b.inspireLeft = inspire.Combo or 1, 5 - (serverNow() - (inspire.TimerStart or 0)) end
                 b.darkHeat = tiles["Dark Heat"] and (tiles["Dark Heat"].Combo or 1) or 0
                 b.inPrecise = tiles["Precise Mark"] and (tiles["Precise Mark"].Combo or 1) or 0
                 b.stacks = tiles["Scorching Star Aura"] and tiles["Scorching Star Aura"].Combo or nil
@@ -76139,6 +76142,10 @@ AtlasRedSetup = function(o)
         end
         local shades = shade(b)
         local burning = xMiddle()
+        local saving = {}
+        if AtlasRed.smileyWaiting then
+            for _, d in pairs(digital) do if d.kind ~= "precise" and d.kind ~= "link" then table.insert(saving, d.spot) end end
+        end
         -- Marks decide, flames only choose between spots in marks. Flames stop mattering once the star is full size.
         local flameWorth = b.grown and 0.3 or b.star and 2.4 or b.heat < 0.5 and 1.5 or 0.5
         local halfX, halfZ = zone.Size.X / 2 - 4, zone.Size.Z / 2 - 4
@@ -76165,6 +76172,9 @@ AtlasRedSetup = function(o)
                 end
                 local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
                 score = score - ((mode == "ready" or b.star) and math.max(0, out - 5) * (#list >= 8 and 0.01 or 0.08) or out * 0.008) -- a star is built from the middle, where the whole X fits
+                for _, spot in ipairs(saving) do -- standing under a saved token would use it
+                    if (spot.X - x) ^ 2 + (spot.Z - z) ^ 2 <= 30 then score = score - 30 break end
+                end
                 if b.star and burning then -- the X-Flame is what grows the star: stay on its middle, in the best marks there
                     local off = math.sqrt((x - burning.X) ^ 2 + (z - burning.Z) ^ 2)
                     score = score - math.max(0, off - 3) * 0.12 - (off > 10 and 100 or 0)
@@ -76338,8 +76348,12 @@ AtlasRedSetup = function(o)
         local saving = AtlasRed.smileyWaiting -- leave them for the Smiley, each one makes it stronger
         local early = b.star and not b.big or plan ~= nil -- worth more once the star is big
         for id, d in pairs(digital) do
-            if (d.kind == "precise" or d.kind == "bear" or d.kind == "link" and b.star or atlas("farmdupedtokens")) and (d.kind == "precise" or d.kind == "link" and b.star or d.kind ~= "smiley" and not hold and not saving and not (early and d.ends - os.clock() > 5)) and d.ends - os.clock() > flat(d.spot, root.Position) / speed + 1.2 then
-                consider(id, d.spot, (d.kind == "precise" or d.kind == "link" and b.star) and 60 or d.kind == "bear" and 2 or 4, 1, 3, d.kind == "precise" or d.kind == "link" and b.star)
+            local always = d.kind == "precise" or d.kind == "link" and b.star
+            local travel, left = flat(d.spot, root.Position) / speed, d.ends - os.clock()
+            local use = d.kind == "token" or d.kind == "link" -- bears, Inspire and Smileys belong to the line-up
+            if use and not always then use = atlas("farmdupedtokens") and not hold and not (early and left > 5) and (not saving or left < travel + 2.2) end
+            if (always or use) and left > travel + 1.2 then
+                consider(id, d.spot, always and 60 or 4, 1, 3, always)
             end
         end
         locked = best and best.key
@@ -76347,7 +76361,7 @@ AtlasRedSetup = function(o)
     end
     -- Catching a falling star gives Inspire. It lasts 5 seconds, so only the ones it can bring back to the marks in time
     local seen = setmetatable({}, { __mode = "k" })
-    local function pickShower(root, speed, b)
+    local function pickShower(root, speed, b, smiley)
         local best, bestSpot, bestLand
         for key, value in pairs(o.state[1].showers or {}) do
             local spot = spotOf(key, value)
@@ -76357,7 +76371,12 @@ AtlasRedSetup = function(o)
                 local left, travel = land - os.clock(), flat(spot, root.Position) / speed
                 local back = next(marks) and math.huge or 0
                 for _, m in pairs(marks) do back = math.min(back, math.max(0, flat(m.spot, spot) - m.radius)) end
-                if fromPrecise(spot) <= 5 and back / speed <= (b.star and 0.2 or 0.25) and left > -0.1 and travel <= left + 0.3 and left - travel < 0.5 and (not bestLand or land < bestLand) then
+                local fine = fromPrecise(spot) <= 5 and back / speed <= (b.star and 0.2 or 0.25)
+                if smiley then
+                    local reach = flat(spot, smiley.stand) / speed + 1.4
+                    fine = reach < 4.6 and land + reach < math.min(smiley.ends, os.clock() + 45 - b.starAge)
+                end
+                if fine and left > -0.1 and travel <= left + 0.3 and left - travel < 0.5 and (not bestLand or land < bestLand) then
                     best, bestSpot, bestLand = key, spot, land
                 end
             end
@@ -76525,14 +76544,19 @@ AtlasRedSetup = function(o)
         return "leave" -- targets you skip turn into Red Boost tokens, which build the next star
     end
 
-    -- Smiley: the biggest payout there is, if the star has grown. Best with a bear morph or Inspire, and with
-    -- other digital tokens on the field. Returns where to stand, or nil to wait or if there isn't one.
+    ------------------------------------------------ line-ups
+    -- The biggest payout there is: bear morph (x2, 30 s), Pink Petal (x2-3 bee gather, 8 s) and Inspire (+100% each, 5 s)
+    -- all up at the moment a Smiley sets off every duped token on the field, in marks, with a grown star.
+    -- So duped tokens get saved, and it collects things in the order they run out: bear, pink, Inspire, Smiley.
+    local tokenSeen = setmetatable({}, { __mode = "k" })
     AtlasRed.pickDigital = function(from, speed, b)
-        local now, smiley, bear, others = os.clock(), nil, nil, 0
-        local held = AtlasRed.preciseMarks()
-        for _, d in pairs(digital) do
-            -- the place under it that's in the most marks, Precise Marks count most
+        local now, zone = os.clock(), o.zone[1]
+        local function time(x, y) return math.max(0, flat(x, y) - 1) / speed end
+        local function inField(spot) return math.abs(spot.X - zone.Position.X) <= zone.Size.X / 2 and math.abs(spot.Z - zone.Position.Z) <= zone.Size.Z / 2 end
+        local smiley, bears, inspires, saved = nil, {}, {}, 0
+        for id, d in pairs(digital) do
             if d.kind == "smiley" then
+                -- the place under it that's in the most marks, Precise Marks count most
                 d.stand, d.worth, d.precise = d.spot, markWorth(d.spot.X, d.spot.Z), false
                 for turn = 0, 7 do
                     local x, z = d.spot.X + math.cos(turn * math.pi / 4) * 2, d.spot.Z + math.sin(turn * math.pi / 4) * 2
@@ -76542,42 +76566,130 @@ AtlasRedSetup = function(o)
                 for _, m in pairs(marks) do
                     if m.kind == "precise" and flat(m.spot, d.stand) <= m.radius then d.precise = true end
                 end
+                if d.ends - now > time(from, d.spot) + 1.2 and (not smiley or d.worth > smiley.worth) then smiley = d end
+            else
+                saved = saved + 1
+                if d.kind == "bear" or d.kind == "inspire" then
+                    d.cost = 1.15 -- has to be stood under for a second
+                    table.insert(d.kind == "bear" and bears or inspires, d)
+                end
             end
-            local need = flat(d.spot, from) / speed + 1.3
-            if d.ends - now > need then
-                if d.kind == "smiley" and (not smiley or d.worth > smiley.worth) then smiley = d
-                elseif d.kind == "bear" and (not bear or flat(d.spot, from) < flat(bear.spot, from)) then bear = d end
+        end
+        for token in pairs(o.state[1].tokens or {}) do
+            local id = tokenId(token)
+            if (BEARS[id] or id == INSPIRE) and inField(token.Position) and not (skipped[token] and now < skipped[token]) then
+                tokenSeen[token] = tokenSeen[token] or now
+                local bear = BEARS[id] == true
+                table.insert(bear and bears or inspires, { spot = token.Position, kind = bear and "bear" or "inspire", token = token, cost = 0.05,
+                    ends = tokenSeen[token] + (bear and 14 or 7.5) })
             end
-            if d.kind ~= "smiley" then others = others + 1 end
+        end
+        local starLeft = b.star and 45 - b.starAge or 0
+        local pinkLeft = AtlasRed.petalLeft("Pink")
+        local function soonest(list, limit) -- the quickest one it can still get
+            local best, bestTime
+            for _, d in ipairs(list) do
+                local t = time(from, d.spot) + d.cost
+                if t < d.ends - now - 0.1 and (not limit or t + (smiley and time(d.spot, smiley.stand) or 0) <= limit) and (not bestTime or t < bestTime) then best, bestTime = d, t end
+            end
+            return best, bestTime
+        end
+        local function nextPink(limit)
+            local best, bestTime
+            for _, petal in pairs(petals) do
+                if petal.color == "Pink" and inField(petal.spot) then
+                    local walk, land = time(from, petal.spot), math.max(petal.ends - now - 0.6, 0)
+                    local t = math.max(walk, land) + 0.1
+                    if walk <= petal.ends - now + 0.2 and t + time(petal.spot, smiley.stand) <= limit and (not bestTime or t < bestTime) then
+                        best, bestTime = { spot = petal.spot, kind = "pink", ends = petal.ends, falling = true }, t
+                    end
+                end
+            end
+            return best, bestTime
         end
         AtlasRed.smileyWaiting = false
-        local lineUp = b.morph or b.inspire > 0
-        if not smiley then
-            -- a digital bear on its own: use it once the star is going
-            if bear and b.star and b.starAge >= 8 and not b.morph then return bear end
-            return nil
-        end
-        local left = smiley.ends - now
-        local lastCall = left < flat(smiley.spot, from) / speed + 2.5
-        if smiley.worth == 0 then -- outside every mark it's worth next to nothing. Wait for a mark there, or let it go.
-            AtlasRed.smileyWaiting = true
-            return nil
-        end
-        if b.star then
-            if bear and not b.morph and b.starAge >= 8 and left > flat(bear.spot, from) / speed + flat(bear.spot, smiley.spot) / speed + 3.5 then
-                AtlasRed.smileyWaiting = true
-                return bear -- morph first, then the Smiley
+        AtlasRed.lineText = string.format("Line-up: bear %s, Inspire %s, pink %s, Smiley %s, saved %d", b.morph and math.floor(b.morphLeft) .. "s" or "-",
+            b.inspire > 0 and "x" .. b.inspire or "-", pinkLeft > 0 and math.floor(pinkLeft) .. "s" or "-", smiley and math.floor(smiley.ends - now) .. "s" or "-", saved)
+        local function lastCall(d) return d.ends - now < time(from, d.spot) + 2.4 end
+
+        if not b.star and (count.star or 0) < 12 then -- no star any time soon: use what's there, still in the right order
+            if smiley and smiley.worth > 0 then
+                local limit = smiley.ends - now - 1.6
+                if not b.morph then local bear = soonest(bears, limit) if bear then return bear end end
+                if b.inspire == 0 then local inspire = soonest(inspires, limit) if inspire and time(inspire.spot, smiley.stand) < 3 then return inspire end end
+                return smiley
             end
-            -- in a Precise Mark if there are any, in some mark at the very least, unless time runs out
-            local inMarks = smiley.precise or smiley.worth > 0 and (held == 0 or left < 6 or b.starAge >= 35)
-            if lastCall or b.starAge >= 41 or b.big and inMarks and (lineUp or others >= 3 or b.starAge >= 25) then return smiley end
+            if smiley then AtlasRed.smileyWaiting = true return nil end
+            return soonest(bears) or soonest(inspires)
+        elseif not b.star then -- a star is coming: save everything that can wait
             AtlasRed.smileyWaiting = true
+            if (count.star or 0) >= 26 and b.morphLeft < 5 then
+                for _, d in ipairs(bears) do if d.token and time(from, d.spot) < d.ends - now - 0.1 then return d end end
+            end
             return nil
         end
-        if lastCall then return smiley end
-        AtlasRed.smileyWaiting = (count.star or 0) >= 15 -- a star is coming, save it
-        if AtlasRed.smileyWaiting then return nil end
-        return smiley
+
+        AtlasRed.smileyWaiting = b.starAge < 36 or smiley ~= nil -- save duped tokens for a Smiley, until the star is almost over
+        if not smiley or smiley.worth == 0 then
+            -- No Smiley (yet). A morph covers the rest of the star, and any Smiley that still comes.
+            if b.morphLeft < 3 then
+                local bear = soonest(bears)
+                if bear and (bear.token or b.starAge >= 14 or lastCall(bear)) then return bear end
+                for _, d in ipairs(bears) do if d.token == nil and lastCall(d) and time(from, d.spot) + 1.2 < d.ends - now then return d end end
+            end
+            for _, d in ipairs(inspires) do -- from the ground they don't wait. Duped ones are kept until the last moment.
+                if time(from, d.spot) + d.cost < d.ends - now - 0.1 and (d.token and flat(d.spot, from) <= 26 and nearX(d.spot, b, 24) or not d.token and (lastCall(d) or b.starAge >= 38)) then return d end
+            end
+            return nil
+        end
+
+        local go = time(from, smiley.stand) + 1.15
+        local limit = math.min(smiley.ends - now, starLeft + 0.5) - 1.4 -- everything has to be done by then
+        local left = limit + 1.4
+        local calm = AtlasRed.preciseMarks(11) >= 3 or left < 6 -- enough marks up to skip a set of targets
+        -- 1. bear morph first, it lasts longest
+        if b.morphLeft < 5 then
+            local bear, t = soonest(bears, limit)
+            if bear then bear.rush = calm return bear end
+        end
+        -- 2. Inspire is up: straight to the Smiley, by a Pink Petal if that's on the way
+        if b.inspire > 0 and b.inspireLeft > go then
+            if pinkLeft < go then
+                local pink, t = nextPink(b.inspireLeft - 1.3)
+                if pink then pink.rush = true return pink end
+            end
+            if b.morph or b.big or pinkLeft > go or b.starAge >= 12 or left < 8 then smiley.rush = true return smiley end
+        end
+        -- 3. Inspire can be had: pink first if both fit, then Inspire
+        if b.inspire == 0 then
+            local inspire, t
+            for _, d in ipairs(inspires) do
+                local need, back = time(from, d.spot) + d.cost, time(d.spot, smiley.stand)
+                if need < d.ends - now - 0.1 and need + back <= limit and back + 1.3 < 4.8 and (not t or need < t) then inspire, t = d, need end
+            end
+            local key, spot, land = pickShower({ Position = from }, speed, b, smiley) -- a falling star gives Inspire too
+            if key and (not t or land - now < t) then inspire, t = { spot = spot, kind = "inspire", ends = land + 0.3, falling = true, shower = true }, land - now end
+            if inspire then
+                if pinkLeft < t + time(inspire.spot, smiley.stand) + 1.2 then
+                    local pink, wait = nextPink(limit - 1)
+                    local after = pink and wait + time(pink.spot, inspire.spot) + (inspire.cost or 0)
+                    if pink and after < inspire.ends - now - 0.2 and after + time(inspire.spot, smiley.stand) <= limit and wait < 3 then pink.rush = calm return pink end
+                end
+                -- a duped one can wait for its moment: the Smiley needs the star to have grown a bit
+                if inspire.token or inspire.shower or b.big or b.starAge >= 15 or left < go + t + 2.5 then inspire.rush = calm return inspire end
+            end
+        end
+        -- 4. Time runs out (Smiley, star or morph): grab a pink one if there's a moment for it, then go with what's up
+        local ends = math.min(left, b.morph and not soonest(bears, limit) and b.starAge >= 12 and b.morphLeft or 99)
+        local pink, t = nil, nil
+        if pinkLeft < go + 0.3 then pink, t = nextPink(limit) end
+        if ends - go < 1.3 + (pink and t + 0.3 or 0) then
+            if pink and t + time(pink.spot, smiley.stand) + 1.3 < left then pink.rush = true return pink end
+            smiley.rush = true
+            return smiley
+        end
+        -- 5. Until then keep making honey: the rest of Red Main carries on
+        return nil
     end
 
     -- Go to a spot without stepping on the targets it's leaving alone
@@ -76731,6 +76843,12 @@ AtlasRedSetup = function(o)
         return goal
     end
     local stuckAt, stuckTime, prepSince = nil, 0, nil
+    local touchedAt = setmetatable({}, { __mode = "k" })
+    local function tokenTouched(token)
+        touchedAt[token] = touchedAt[token] or os.clock()
+        if os.clock() - touchedAt[token] > 0.4 then skipped[token] = os.clock() + 3 end
+        return token
+    end
     AtlasRed.step = function()
         if not AtlasRed.active() then letGo() return false end
         local began = os.clock()
@@ -76789,10 +76907,13 @@ AtlasRedSetup = function(o)
             -- Smileys go before targets, unless it's already on the last target of a cash-in
             local pick = settings().smileys and AtlasRed.pickDigital(root.Position, speed, b) or nil
             -- (targets are only there for a moment, a Smiley can wait unless it's running out)
-            if pick and not (group and (group.plan ~= "mark" and group.ends - os.clock() < 1 or group.plan == "mark" and pick.ends - os.clock() > 5)) then
+            if pick and (pick.rush or not group) or pick and pick.kind == "smiley" and not (group.plan ~= "mark" and group.ends - os.clock() < 1 or group.plan == "mark" and pick.ends - os.clock() > 5) then
                 local under = pick.stand or pick.spot
-                if flat(under, root.Position) < 1 then circle = under else aim = under end
-                doing = pick.kind == "smiley" and (pick.precise and "Smiley in a Precise Mark" or pick.worth > 0 and "Smiley in marks" or "Smiley (no marks there)") or "Bear morph"
+                if flat(under, root.Position) < (pick.falling and 2 or 1) then circle = under else aim = under end
+                if pick.token and flat(under, root.Position) < 1.5 then
+                    pick.token = tokenTouched(pick.token) -- been on it
+                end
+                doing = pick.kind == "inspire" and "Line-up: Inspire" or pick.kind == "pink" and "Line-up: Pink Petal" or pick.kind == "bear" and "Line-up: bear morph" or pick.kind == "smiley" and (pick.precise and "Smiley in a Precise Mark" or pick.worth > 0 and "Smiley in marks" or "Smiley (no marks there)")
                 if pick.kind == "smiley" and circle and not pick.counted then
                     pick.counted = true
                     AtlasRed.stats.smiley = AtlasRed.stats.smiley + 1
@@ -76871,7 +76992,7 @@ AtlasRedSetup = function(o)
             local calm = plan == "wait" or hold and xflame >= 18 -- no side trips right before the star, they pick up tokens on the way
             if not aim and not circle and not calm and atlas("farmshowers") then
                 local key, spot, land = pickShower(root, speed, b)
-                if key and spot and not (b.star and home and flat(spot, home) > 14) then
+                if key and spot and not (b.star and home and flat(spot, home) > 22) then
                     if flat(spot, root.Position) < 2.5 then circle = spot else aim = spot end
                     doing = "Star shower"
                 end
@@ -76987,7 +77108,7 @@ AtlasRedMenu = function(folder, configCell)
     folder.AddSwitch("Go For Targets And Precise Marks", nil, "redmain", "precise")
     folder.AddSwitch("Show Status On Screen", nil, "redmain", "overlay")
     folder.AddSwitch("Work On Blooms", nil, "redmain", "blooms")
-    folder.AddSwitch("Save Smileys For The Star", nil, "redmain", "smileys")
+    folder.AddSwitch("Line-Ups (Bear + Pink Petal + Inspire + Smiley)", nil, "redmain", "smileys")
     local env = (getgenv and getgenv()) or _G
     if env.AtlasRedGui then pcall(function() env.AtlasRedGui:Destroy() end) end
     local screen
@@ -76995,7 +77116,7 @@ AtlasRedMenu = function(folder, configCell)
         local gui = Instance.new("ScreenGui")
         gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AtlasRedStatus", false, 50
         screen = Instance.new("TextLabel")
-        screen.AnchorPoint, screen.Position, screen.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 62), UDim2.new(0, 700, 0, 40)
+        screen.AnchorPoint, screen.Position, screen.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 62), UDim2.new(0, 700, 0, 56)
         screen.BackgroundColor3, screen.BackgroundTransparency, screen.BorderSizePixel = Color3.fromRGB(15, 15, 15), 0.35, 0
         screen.TextColor3, screen.TextSize, screen.Font = Color3.fromRGB(255, 255, 255), 14, Enum.Font.GothamMedium
         screen.Visible, screen.Active, screen.Parent = false, false, gui
@@ -77022,7 +77143,7 @@ AtlasRedMenu = function(folder, configCell)
                     screen.Visible = configCell[1].redmain.enabled and configCell[1].redmain.overlay and AtlasRed.active() and true or false
                     local all = 0
                     for _ in pairs(AtlasRed.data.marks) do all = all + 1 end
-                    screen.Text = string.format("%s\nPrecise Marks %d/3 (on you x%d) | Dark Heat x%d | Precision x%d %ds | marks %d | targets: %d purple, %d all 3, %d missed | X %s Star %s", AtlasRed.status,
+                    screen.Text = string.format("%s\n%s\nPrecise Marks %d/3 (on you x%d) | Dark Heat x%d | Precision x%d %ds | marks %d | targets: %d purple, %d all 3, %d missed | X %s Star %s", AtlasRed.status, AtlasRed.lineText or "",
                         AtlasRed.preciseMarks(), AtlasRed.now and AtlasRed.now.inPrecise or 0, AtlasRed.now and AtlasRed.now.darkHeat or 0, AtlasRed.now and AtlasRed.now.precision or 0, AtlasRed.now and AtlasRed.now.precisionLeft or 0, all, s.mark, s.full, s.leave, tostring(c.xflame or "-"), tostring(c.star or "-"))
                 end
             end)
