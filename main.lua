@@ -76349,6 +76349,21 @@ AtlasRedSetup = function(o)
         return best, bestTime or 0
     end
     -- "mark" = only the farthest, "full" = all three, "cash" = all three and stand on the last one for the shot, "leave" = none
+    -- Targets can overlap. Where on the purple one can it stand without touching the others? nil if nowhere.
+    local function purpleOnly(g, purple)
+        local best, bestRoom
+        for ring = 0, 3 do
+            for turn = 0, ring == 0 and 0 or 11 do
+                local out = ring * 1.15
+                local spot = Vector3.new(purple.spot.X + math.cos(turn * math.pi / 6) * out, purple.spot.Y, purple.spot.Z + math.sin(turn * math.pi / 6) * out)
+                local room = 99
+                for _, t in ipairs(g.list) do if t ~= purple then room = math.min(room, flat(t.spot, spot)) end end
+                room = math.min(room, 7) - ring * 0.1 -- the middle is best when there's room
+                if room > DISK + 0.6 and (not bestRoom or room > bestRoom) then best, bestRoom = spot, room end
+            end
+        end
+        return best
+    end
     AtlasRed.decide = function(g, from, speed, b, bag, held)
         local now, first = os.clock(), math.huge
         local markTarget, otherTouched = nil, false
@@ -76360,7 +76375,9 @@ AtlasRedSetup = function(o)
         local complete = #g.list >= 3 or now - g.made > 1.5
         -- Ones that haven't appeared yet still count: it can start on the first ones already
         local canFull = (#g.list == 3 or not complete) and need < (first == math.huge and g.ends or first) - now - 0.35
-        local canMark = markTarget and not otherTouched and walkTime(from, { markTarget.spot }, speed) < (markTarget.ends or g.ends) - now - 0.3
+        local only = markTarget and purpleOnly(g, markTarget)
+        if markTarget then markTarget.stand = only end
+        local canMark = only and not otherTouched and walkTime(from, { only }, speed) < (markTarget.ends or g.ends) - now - 0.3
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         local cashAt = settings().cashat
         local lineUp = b.morph or b.inspire > 0
@@ -76368,14 +76385,15 @@ AtlasRedSetup = function(o)
         local xflame = settings().xflame and count.xflame or nil
         -- The star is big: a line up with a fairly full bag is worth more than a new mark
         if canFull and b.big and bag >= cashAt and (held >= 3 or held >= 2 and lineUp and b.starAge >= 35) then return "cash" end
-        if waiting and held < 3 and not (b.precision >= 3 and b.precisionLeft < 8) then return "wait" end
-        -- Never let Precision run out: refresh it while there's still time for one more set of targets after this one
+        -- Precision (all 3 targets): build it to x10 before the star is close, then refresh it before it runs out
         local gap = math.clamp((AtlasRed.targetGap or 8) * 1.4 + 2, 8, 25)
-        if canFull and b.precision >= 3 and b.precisionLeft < gap then return bag >= cashAt and held >= 3 and "cash" or "full" end
-        -- Coming up to a star and during it: 3 Precise Marks, always
-        if near and canMark and held < 3 then return "mark" end
-        -- Far from a star: get Precision to x10 and keep it there
-        if not near and canFull and (b.precision < 10 or b.precisionLeft < 25) then return bag >= cashAt and "cash" or "full" end
+        local star = count.star or 0
+        local wantFull = b.precision >= 3 and b.precisionLeft < gap
+            or not near and (b.precision < 10 or b.precisionLeft < 25)
+            or near and not b.star and star < 25 and b.precision < 8
+        if wantFull and canFull then return bag >= cashAt and (held >= 3 or not near) and "cash" or "full" end
+        if waiting and held < 3 then return "wait" end
+        -- Coming up to a star and during it: 3 Precise Marks
         if canMark and held < 3 then return "mark" end
         -- Already 3 marks: all 3 targets give 3 Focus tokens, which push X-Flame along
         if canFull then return bag >= cashAt and not (near and xflame and xflame < 21) and "cash" or "full" end
@@ -76443,7 +76461,7 @@ AtlasRedSetup = function(o)
         for _, s in ipairs(keepOff) do
             local along = math.clamp(((s.X - from.X) * dx + (s.Z - from.Z) * dz) / length, 0, 1)
             local x, z = from.X + dx * along - s.X, from.Z + dz * along - s.Z
-            local start = (s.X - from.X) ^ 2 + (s.Z - from.Z) ^ 2
+            local start = math.min((s.X - from.X) ^ 2 + (s.Z - from.Z) ^ 2, (s.X - to.X) ^ 2 + (s.Z - to.Z) ^ 2) -- the goal itself may be close to one
             -- already next to it: only walking further into it counts
             if x * x + z * z < math.min(CLEAR * CLEAR, start - 0.05) then return false end
         end
@@ -76633,7 +76651,8 @@ AtlasRedSetup = function(o)
                 if group.plan == "mark" then
                     for _, t in ipairs(group.list) do
                         if t.mark then
-                            if t.touched and flat(t.spot, root.Position) < 2.5 then circle = t.spot else aim = t.spot end
+                            local at = t.stand or t.spot
+                            if t.touched and flat(at, root.Position) < 1 then circle = at else aim = at end
                             doing = t.touched and "Precise Mark + emptying the bag" or "Getting a Precise Mark"
                         end
                     end
