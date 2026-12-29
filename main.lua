@@ -77102,7 +77102,10 @@ AtlasRedSetup = function(o)
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         -- With Precision fine, Precise Marks come first. All 3 only when 3 of them are up and fresh, so they never run out for it.
         if precision == "now" and canFull then return "full" end
-        local fresh = held >= 3
+        -- In a star all 3 is the normal move, about two sets out of three: it picks up every token on the field (that's what loads
+        -- the second X-Flame), the shots are worth a lot with full Flame Heat, and Mark Surge keeps the marks up meanwhile.
+        -- The purple one alone is for when the marks are really running out.
+        local fresh = held >= 3 or b.star and AtlasRed.preciseMarks(5) >= 3 or b.star and AtlasRed.preciseMarks(9) >= 2 and (count.xflame or 0) >= 13
         if fresh and canFull then
             if b.star then return "full" end
             -- outside a star all 3 are only for Precision, and they pick up every token: not while X-Flame is being saved
@@ -77270,7 +77273,7 @@ AtlasRedSetup = function(o)
         if pinkLeft < go + 0.3 then pink, t = nextPink(limit) end
         -- Nothing special up: hold it as long as it lasts. The star keeps growing, and a full one makes the same Smiley
         -- worth several times more. With a morph it goes before that runs out. (Inspire went straight to it above.)
-        local enough = b.grown == true or b.starAge >= (#inspires > 0 and 13 or 20) or AtlasRed.preciseMarks(5) < 3 -- (or before the marks run out on it)
+        local enough = b.grown == true or b.starAge >= (#inspires > 0 and 10 or 20) or AtlasRed.preciseMarks(5) < 3 -- (or before the marks run out on it)
         if enough or ends - go < 1.3 + (pink and t + 0.3 or 0) then
             if pink and t + time(pink.spot, smiley.stand) + 1.3 < left then pink.rush = true return pink end
             smiley.rush = true
@@ -77513,7 +77516,7 @@ AtlasRedSetup = function(o)
             if b.star then AtlasRed.starLast = os.clock() end
             -- Between stars: rush X-Flame until it goes off once. While it's on cooldown battle tokens don't count, so that's
             -- the time for purple targets and Red Boosts. Then the next X-Flame gets loaded and saved for the star.
-            AtlasRed.firstX = not b.star and settings().xflame and xflame ~= nil and (star or 0) < 9 and (AtlasRed.xAt or 0) < (AtlasRed.starLast or 0) + 1
+            AtlasRed.firstX = not b.star and settings().xflame and xflame ~= nil and (star or 0) < 5 and (AtlasRed.xAt or 0) < (AtlasRed.starLast or 0) - 14
             local hold = settings().xflame and not b.star and not AtlasRed.firstX and xflame ~= nil and star ~= nil and xflame >= AtlasRed.loadTo(star) and star >= 3
             local mode = hold and star >= 24 and "ready" or nil
             -- Getting ready: "wait" = keep the star from starting, "go" = everything is up, start it
