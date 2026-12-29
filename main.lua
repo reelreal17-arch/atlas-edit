@@ -14538,7 +14538,7 @@ WebSocket_Totals_1661 = function(__up)
             elseif _pc == 10900351 then
                 r6 = r5.Text
                 r10 = tonumber
-                r5 = r10(string.gsub(r6, "x", ""))
+                r5 = r10((string.gsub(r6, "x", "")))
                 if not r5 then
                     r5 = 1
                 end
@@ -22046,7 +22046,7 @@ Crypto_Icon_3282 = function(__up)
                                         r8 = __up[4][1].Winds
                                         r9 = __up[6][1][r33]
                                         r4 = arg1.BG.Text.Text
-                                        r3 = tonumber(string.gsub(r4, "x", ""))
+                                        r3 = tonumber((string.gsub(r4, "x", "")))
                                         if not r3 then
                                             r3 = 1
                                         end
@@ -41278,7 +41278,7 @@ Crypto_Coconut_Field_6123 = function(__up)
                 elseif _pc2 == 10900986 then
                     r10 = tonumber
                     r6 = _C3[1].Text.Text
-                    r5 = r10(string.gsub(r6, "x", ""))
+                    r5 = r10((string.gsub(r6, "x", "")))
                     if r5 then
                         _pc2 = 10900034
                     else
@@ -42387,7 +42387,7 @@ Crypto_Coconut_Field_6123 = function(__up)
                         elseif _pc4 == 12500896 then
                             _C3[1] = r9.Text.Text
                             r7 = tonumber
-                            r2 = r7(string.gsub(_C3[1], "x", ""))
+                            r2 = r7((string.gsub(_C3[1], "x", "")))
                             if not r2 then
                                 r2 = 1
                             end
@@ -49061,7 +49061,7 @@ Crypto_Coconut_Field_7328 = function(__up)
                 r16 = { field = r1, percent = _C2[1].Percent.Size.Y.Scale }
                 r18 = tonumber
                 r6 = _C2[1].Text.Text
-                r5 = r18(string.gsub(r6, "x", ""))
+                r5 = r18((string.gsub(r6, "x", "")))
                 if not r5 then
                     r5 = 1
                 end
