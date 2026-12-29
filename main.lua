@@ -76283,11 +76283,11 @@ AtlasRedSetup = function(o)
                 if BOOST[id] then
                     if plan == "wait" then value = 0 -- one more could start the star before the marks are up
                     elseif plan == "go" then value = 12 -- marks and X-Flame are ready: start it now
-                    elseif hold or plan then value, boost = 11, true end -- X-Flame is loaded: these start the star now
+                    elseif hold or plan or not b.star and count.xflame == nil and settings().xflame then value, boost = 11, true end -- X-Flame is loaded: these start the star now
                 end
                 -- X-Flame should go off right as the star starts, and again in it, so battle tokens (Focus most) come first
                 local x, step, roam = settings().xflame and count.xflame or nil, nil, nil
-                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or not b.star and count.star ~= nil and not hold and x < ((count.star or 0) < 17 and 15 or 22)) then
+                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or AtlasRed.firstX or not b.star and count.star ~= nil and not hold and x < ((count.star or 0) < 17 and 15 or 22)) then
                     value = value + (id == FOCUS and 6 or 4)
                     -- Until the star has had its X-Flame it runs for them (the last ones close by, that's where the X appears).
                     -- After that it stays put and only takes what's near.
@@ -76801,8 +76801,18 @@ AtlasRedSetup = function(o)
         return nil
     end
 
+    local LATE = 0.65
     local function leftAlone()
         local list = {}
+        -- About to be shot and not lit yet: too late, touching it now means getting hit
+        for _, g in pairs(groups) do
+            if g.plan == "full" or g.plan == "mark" then
+                for _, t in ipairs(g.list) do
+                    local left = (t.ends or g.ends) - os.clock()
+                    if not t.touched and left < LATE and left > -0.1 and (g.plan == "full" or t.mark) then table.insert(list, t.spot) end
+                end
+            end
+        end
         for _, g in pairs(groups) do
             if (g.plan == "mark" or g.plan == "leave" or g.plan == "wait") and os.clock() < g.ends then
                 for _, t in ipairs(g.list) do
@@ -77000,7 +77010,7 @@ AtlasRedSetup = function(o)
             elseif group then
                 if group.plan == "mark" then
                     for _, t in ipairs(group.list) do
-                        if t.mark then
+                        if t.mark and (t.touched or (t.ends or group.ends) - os.clock() > LATE) then
                             if not t.touched and os.clock() > (t.lookAt or 0) then
                                 t.lookAt = os.clock() + 0.1
                                 t.stand = purpleOnly(group, t, sliding(root)) or t.stand
@@ -77013,7 +77023,7 @@ AtlasRedSetup = function(o)
                     onTarget = true
                 else
                     local route = fullRoute(group, root.Position, speed)
-                    if route[1] then
+                    if route[1] and (route[1].ends or group.ends) - os.clock() > LATE then
                         aim, group.last = route[1].spot, route[1].spot
                     end
                     if aim or circle then doing = "All 3 targets" end
@@ -77021,7 +77031,11 @@ AtlasRedSetup = function(o)
             end
 
             local star, xflame = count.star, count.xflame
-            local hold = settings().xflame and not b.star and xflame ~= nil and star ~= nil and (xflame >= 18 and star >= 8 or xflame >= 15 and star >= 3 and star < 17) -- loaded to 15 early on, the rest once the star is close
+            if b.star then AtlasRed.starLast = os.clock() end
+            -- Between stars: rush X-Flame until it goes off once. While it's on cooldown battle tokens don't count, so that's
+            -- the time for purple targets and Red Boosts. Then the next X-Flame gets loaded and saved for the star.
+            AtlasRed.firstX = not b.star and settings().xflame and xflame ~= nil and (star or 0) < 14 and (AtlasRed.xAt or 0) < (AtlasRed.starLast or 0) + 1
+            local hold = settings().xflame and not b.star and not AtlasRed.firstX and xflame ~= nil and star ~= nil and (xflame >= 18 and star >= 8 or xflame >= 15 and star >= 3 and star < 17) -- loaded to 15 early on, the rest once the star is close
             local mode = hold and star >= 24 and "ready" or nil
             -- Getting ready: "wait" = keep the star from starting, "go" = everything is up, start it
             local plan
