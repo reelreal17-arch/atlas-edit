@@ -76287,7 +76287,7 @@ AtlasRedSetup = function(o)
                 end
                 -- X-Flame should go off right as the star starts, and again in it, so battle tokens (Focus most) come first
                 local x, step, roam = settings().xflame and count.xflame or nil, nil, nil
-                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or not b.star and count.star ~= nil and not hold and x < 22) then
+                if x and BATTLE[id] and value > 0 and (b.star and b.starAge < 38 or not b.star and count.star ~= nil and not hold and x < ((count.star or 0) < 17 and 15 or 22)) then
                     value = value + (id == FOCUS and 6 or 4)
                     -- Until the star has had its X-Flame it runs for them (the last ones close by, that's where the X appears).
                     -- After that it stays put and only takes what's near.
@@ -76442,6 +76442,102 @@ AtlasRedSetup = function(o)
         return aim
     end
 
+    ------------------------------------------------ steering
+    -- A target counts as touched within 4.25 studs. You slide a bit when turning and lag moves you further than you see,
+    -- so it keeps 8 studs away from the ones it doesn't want, and only cuts it closer when there's no other way.
+    local function clear(from, to, keepOff, room) -- does a straight walk stay off all of them?
+        local dx, dz = to.X - from.X, to.Z - from.Z
+        local length = math.max(dx * dx + dz * dz, 0.01)
+        for _, s in ipairs(keepOff) do
+            local along = math.clamp(((s.X - from.X) * dx + (s.Z - from.Z) * dz) / length, 0, 1)
+            local x, z = from.X + dx * along - s.X, from.Z + dz * along - s.Z
+            local start = math.min((s.X - from.X) ^ 2 + (s.Z - from.Z) ^ 2, (s.X - to.X) ^ 2 + (s.Z - to.Z) ^ 2) -- an end of the walk may be close to one
+            if x * x + z * z < math.min(room * room, start - 0.05) then return false end
+        end
+        return true
+    end
+    local lastTurn
+    -- Where to walk first to get there around all of them, and how long the whole way is. nil if there's no way.
+    local ROOMS = { 8, 7, 6.2, 5.4 }
+    local function route(from, to, keepOff, rooms)
+        if #keepOff == 0 then return to, flat(from, to) end
+        local zone = o.zone[1]
+        for _, room in ipairs(rooms or ROOMS) do
+            if clear(from, to, keepOff, room) then return to, flat(from, to) end
+            local nodes = {}
+            for _, s in ipairs(keepOff) do
+                for turn = 0, 9 do
+                    local x, z = s.X + math.cos(turn * math.pi / 5) * (room + 0.9), s.Z + math.sin(turn * math.pi / 5) * (room + 0.9)
+                    local ok = math.abs(x - zone.Position.X) <= zone.Size.X / 2 and math.abs(z - zone.Position.Z) <= zone.Size.Z / 2
+                    for _, other in ipairs(keepOff) do
+                        if ok and (other.X - x) ^ 2 + (other.Z - z) ^ 2 < (room - 0.1) ^ 2 then ok = false end
+                    end
+                    if ok then table.insert(nodes, { spot = Vector3.new(x, to.Y, z), length = math.huge }) end
+                end
+            end
+            for _, n in ipairs(nodes) do
+                if clear(from, n.spot, keepOff, room) then
+                    -- sticking with the way it already took keeps it from switching sides halfway
+                    n.length, n.first = flat(from, n.spot) - (lastTurn and flat(lastTurn, n.spot) < 3 and 2 or 0), n.spot
+                end
+            end
+            local best, bestLength
+            for _ = 1, 4 do -- up to four corners is plenty for a few targets
+                local changed = false
+                for _, n in ipairs(nodes) do
+                    if n.first and not n.done then
+                        n.done = true
+                        if clear(n.spot, to, keepOff, room) then
+                            local total = n.length + flat(n.spot, to)
+                            if not bestLength or total < bestLength then best, bestLength = n.first, total end
+                        end
+                        for _, m in ipairs(nodes) do
+                            local length = n.length + flat(n.spot, m.spot)
+                            if length < m.length - 0.1 and (not bestLength or length < bestLength) and clear(n.spot, m.spot, keepOff, room) then
+                                m.length, m.first, m.done, changed = length, n.first, false, true
+                            end
+                        end
+                    end
+                end
+                if not changed then break end
+            end
+            if best then
+                lastTurn = best
+                return best, bestLength
+            end
+        end
+        return nil
+    end
+    local function sliding(root) -- where it ends up if it turns right now
+        local ok, v = pcall(function() return root.AssemblyLinearVelocity end)
+        if not ok or not v then return root.Position end
+        return Vector3.new(root.Position.X + v.X * 0.1, root.Position.Y, root.Position.Z + v.Z * 0.1)
+    end
+    local function steer(root, goal, keepOff)
+        if #keepOff == 0 then return goal end
+        local from = sliding(root)
+        for _, s in ipairs(keepOff) do -- about to slide into one: straight away from it first
+            local d = flat(from, s)
+            if d < 5.2 and flat(root.Position, s) > 4.25 then
+                local x, z = root.Position.X - s.X, root.Position.Z - s.Z
+                local length = math.max(math.sqrt(x * x + z * z), 0.1)
+                return Vector3.new(s.X + x / length * 10, goal.Y, s.Z + z / length * 10)
+            end
+        end
+        for _ = 1, 2 do -- the goal itself is on one: stop next to it
+            for _, s in ipairs(keepOff) do
+                local d = flat(goal, s)
+                if d < 5.4 then
+                    local side = d > 0.3 and goal or root.Position
+                    local x, z = side.X - s.X, side.Z - s.Z
+                    local length = math.max(math.sqrt(x * x + z * z), 0.1)
+                    goal = Vector3.new(s.X + x / length * 5.8, goal.Y, s.Z + z / length * 5.8)
+                end
+            end
+        end
+        return route(from, goal, keepOff) or route(root.Position, goal, keepOff) or root.Position -- no way through: wait instead of walking over one
+    end
+
     ------------------------------------------------ targets
     local ORDERS = { { 1, 2, 3 }, { 1, 3, 2 }, { 2, 1, 3 }, { 2, 3, 1 }, { 3, 1, 2 }, { 3, 2, 1 } }
     local function walkTime(from, spots, speed)
@@ -76467,20 +76563,32 @@ AtlasRedSetup = function(o)
         return best, bestTime or 0
     end
     -- "mark" = only the farthest, "full" = all three, "leave" = none
-    -- Targets can overlap. Where on the purple one can it stand without touching the others? nil if nowhere.
-    local function purpleOnly(g, purple)
-        local best, bestRoom
-        for ring = 0, 3 do
-            for turn = 0, ring == 0 and 0 or 11 do
-                local out = ring * 1.15
-                local spot = Vector3.new(purple.spot.X + math.cos(turn * math.pi / 6) * out, purple.spot.Y, purple.spot.Z + math.sin(turn * math.pi / 6) * out)
-                local room = 99
-                for _, t in ipairs(g.list) do if t ~= purple then room = math.min(room, flat(t.spot, spot)) end end
-                room = math.min(room, 7) - ring * 0.1 -- the middle is best when there's room
-                if room > DISK + 0.6 and (not bestRoom or room > bestRoom) then best, bestRoom = spot, room end
+    -- Where to touch the purple one: the quickest spot on it that keeps away from the others. nil if there's none.
+    local function purpleOnly(g, purple, from)
+        if purple.only and os.clock() - purple.onlyAt < 0.08 then return purple.only.spot, purple.only.length end
+        local others, best, bestCost, bestLength = {}, nil, nil, nil
+        for _, other in pairs(groups) do -- other sets on the field count too, touching them wastes those
+            for _, t in ipairs(other.list) do
+                if t ~= purple and not t.touched and os.clock() < (t.ends or other.ends) and (other == g or other.plan == "mark" and not t.mark) then table.insert(others, t.spot) end
             end
         end
-        return best
+        for ring = 0, 2 do
+            for turn = 0, ring == 0 and 0 or 7 do
+                local out = ring * 1.5
+                local spot = Vector3.new(purple.spot.X + math.cos(turn * math.pi / 4) * out, purple.spot.Y, purple.spot.Z + math.sin(turn * math.pi / 4) * out)
+                local room = 99
+                for _, s in ipairs(others) do room = math.min(room, flat(s, spot)) end
+                if room > DISK + 1 then
+                    local _, length = route(from, spot, others)
+                    if length then
+                        local cost = length + math.max(0, 8 - room) * 4
+                        if not bestCost or cost < bestCost then best, bestCost, bestLength = spot, cost, length end
+                    end
+                end
+            end
+        end
+        purple.only, purple.onlyAt = { spot = best, length = bestLength }, os.clock()
+        return best, bestLength
     end
     AtlasRed.startsStar = function()
         local boosts = 0
@@ -76498,9 +76606,10 @@ AtlasRedSetup = function(o)
         local complete = #g.list >= 3 or now - g.made > 1.5
         -- Ones that haven't appeared yet still count: it can start on the first ones already
         local canFull = (#g.list == 3 or not complete) and need < (first == math.huge and g.ends or first) - now - 0.35
-        local only = markTarget and purpleOnly(g, markTarget)
-        if markTarget then markTarget.stand = only end
-        local canMark = only and not otherTouched and walkTime(from, { only }, speed) < (markTarget.ends or g.ends) - now - 0.3
+        local only, way = nil, 0
+        if markTarget and not markTarget.touched then only, way = purpleOnly(g, markTarget, from) end
+        if markTarget and not markTarget.touched then markTarget.stand = only end
+        local canMark = only and not otherTouched and math.max(0, way - 3) / speed < (markTarget.ends or g.ends) - now - 0.3
         local middle = b.star and xMiddle()
         if middle then -- flames that go out while it's away are lost Dark Heat and a smaller star
             local n, left = 0, 0
@@ -76692,36 +76801,6 @@ AtlasRedSetup = function(o)
         return nil
     end
 
-    -- Go to a spot without stepping on the targets it's leaving alone
-    local CLEAR = DISK + 1.1
-    local function clear(from, to, keepOff) -- does a straight walk stay off all of them?
-        local dx, dz = to.X - from.X, to.Z - from.Z
-        local length = math.max(dx * dx + dz * dz, 0.01)
-        for _, s in ipairs(keepOff) do
-            local along = math.clamp(((s.X - from.X) * dx + (s.Z - from.Z) * dz) / length, 0, 1)
-            local x, z = from.X + dx * along - s.X, from.Z + dz * along - s.Z
-            local start = math.min((s.X - from.X) ^ 2 + (s.Z - from.Z) ^ 2, (s.X - to.X) ^ 2 + (s.Z - to.Z) ^ 2) -- the goal itself may be close to one
-            -- already next to it: only walking further into it counts
-            if x * x + z * z < math.min(CLEAR * CLEAR, start - 0.05) then return false end
-        end
-        return true
-    end
-    local function goAround(from, to, keepOff)
-        if clear(from, to, keepOff) then return to end
-        local zone, best, bestLength = o.zone[1], nil, nil
-        for _, s in ipairs(keepOff) do
-            for turn = 0, 11 do
-                local spot = Vector3.new(s.X + math.cos(turn * math.pi / 6) * 6.6, to.Y, s.Z + math.sin(turn * math.pi / 6) * 6.6)
-                local length = flat(from, spot) + flat(spot, to)
-                if flat(from, spot) > 1 and (not bestLength or length < bestLength)
-                    and math.abs(spot.X - zone.Position.X) <= zone.Size.X / 2 and math.abs(spot.Z - zone.Position.Z) <= zone.Size.Z / 2
-                    and clear(from, spot, keepOff) and clear(spot, to, keepOff) then
-                    best, bestLength = spot, length
-                end
-            end
-        end
-        return best or to
-    end
     local function leftAlone()
         local list = {}
         for _, g in pairs(groups) do
@@ -76918,11 +76997,14 @@ AtlasRedSetup = function(o)
                     pick.counted = true
                     AtlasRed.stats.smiley = AtlasRed.stats.smiley + 1
                 end
-                keepOff = {}
             elseif group then
                 if group.plan == "mark" then
                     for _, t in ipairs(group.list) do
                         if t.mark then
+                            if not t.touched and os.clock() > (t.lookAt or 0) then
+                                t.lookAt = os.clock() + 0.1
+                                t.stand = purpleOnly(group, t, sliding(root)) or t.stand
+                            end
                             local at = t.stand or t.spot
                             if t.touched and flat(at, root.Position) < 1 then circle = at else aim = at end
                             doing = "Getting a Precise Mark"
@@ -76939,7 +77021,7 @@ AtlasRedSetup = function(o)
             end
 
             local star, xflame = count.star, count.xflame
-            local hold = settings().xflame and not b.star and xflame ~= nil and xflame >= 18 and star ~= nil and star >= 8
+            local hold = settings().xflame and not b.star and xflame ~= nil and star ~= nil and (xflame >= 18 and star >= 8 or xflame >= 15 and star >= 3 and star < 17) -- loaded to 15 early on, the rest once the star is close
             local mode = hold and star >= 24 and "ready" or nil
             -- Getting ready: "wait" = keep the star from starting, "go" = everything is up, start it
             local plan
@@ -77039,7 +77121,8 @@ AtlasRedSetup = function(o)
             end
             -- Getting ready: walk around battle tokens when X-Flame is about to go off, and around boost tokens while
             -- the star has to wait, instead of over them
-            local noBattle, noBoost = hold and xflame >= 18, plan == "wait"
+            local walkAround = nil
+            local noBattle, noBoost = hold, plan == "wait"
             if (noBattle or noBoost) and (aim or circle) then
                 local to, near = aim or circle, {}
                 for token in pairs(o.state[1].tokens or {}) do
@@ -77050,14 +77133,14 @@ AtlasRedSetup = function(o)
                     end
                 end
                 table.sort(near, function(x, y) return flat(x, root.Position) < flat(y, root.Position) end)
-                for i = 1, math.min(#near, 6) do table.insert(keepOff, near[i]) end
+                while #near > 4 do table.remove(near) end
+                walkAround = near
             end
             AtlasRed.status = doing or "Waiting"
             tend(root, humanoid, b)
 
             local goal = aim or circle -- standing on something: stay put on it
             if goal then
-                if #keepOff > 0 then goal = goAround(root.Position, goal, keepOff) end
                 local lighting = false
                 if group and aim then
                     for _, t in ipairs(group.list) do
@@ -77073,6 +77156,23 @@ AtlasRedSetup = function(o)
                     end
                 end
                 if not lighting then goal = stepOff(goal, root, b) end
+                if walkAround and #walkAround > 0 then goal = route(root.Position, goal, walkAround, { 5.4 }) or goal end
+                goal = steer(root, goal, keepOff) -- last, so nothing can push it into one it has to leave alone
+                -- still on a lit one with the shot coming: the quickest way off that isn't over another target
+                for _, g in pairs(groups) do
+                    for _, t in ipairs(g.list) do
+                        local left = (t.ends or g.ends) - os.clock()
+                        if t.touched and left > -0.1 and left < 0.7 and flat(root.Position, t.spot) < DISK + 1 and (flat(goal, t.spot) < DISK + 1.2 or left < 0.3) then
+                            local best, bestLength
+                            for turn = 0, 15 do
+                                local spot = Vector3.new(t.spot.X + math.cos(turn * math.pi / 8) * 6.6, goal.Y, t.spot.Z + math.sin(turn * math.pi / 8) * 6.6)
+                                local length = flat(root.Position, spot)
+                                if (not bestLength or length < bestLength) and clear(root.Position, spot, keepOff, 5) then best, bestLength = spot, length end
+                            end
+                            if best then goal = best end
+                        end
+                    end
+                end
                 local over = onTarget and 3 or 0 -- the purple target can sit right on the edge
                 local hx, hz = zone.Size.X / 2 + over, zone.Size.Z / 2 + over
                 AtlasWalk(humanoid, Vector3.new(math.clamp(goal.X, zone.Position.X - hx, zone.Position.X + hx), root.Position.Y,
