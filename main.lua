@@ -57683,7 +57683,7 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 13700767
                 end
             elseif _pc == 13700747 then
-                if __up[4][1].ReindeerFetch then
+                if __up[4][1].ReindeerFetch and __up[1][1].pathpatterns.maintainball ~= false then
                     _pc = 13700517
                 else
                     _pc = 13701100
@@ -74785,6 +74785,7 @@ AtlasPathSetup = function(o)
     end
     -- Reindeer Guidance: play until x10, then leave the ball alone until the buff is almost out
     local function guidanceFull()
+        if settings().maintainball == false then return false end -- off: always play
         local ok, full = pcall(function()
             local buff = o.buffs[1].ReindeerFetch
             return buff ~= nil and tonumber(buff.Text.Text:match("%d+")) == 10
@@ -75073,7 +75074,6 @@ AtlasPathMenu = function(folder, configCell)
     }, nil, nil, "pathpatterns", "face")
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
-    folder.AddSlider("Refresh x10 Reindeer Guidance At (minutes left)", nil, 1, 14, "pathpatterns", "guidanceat")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
 end
@@ -75537,7 +75537,7 @@ AtlasBSS_Main = function(...)
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, guidanceat = 3, show = false, face = "Auto (Mains Only)",
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
@@ -137581,6 +137581,8 @@ AtlasBSS_Main = function(...)
                     _C[17][1] = "autofarm"
                     _C[18][1] = "farmpuppyball"
                     _C[23][1].AddSwitch(_C[15][1], Helper_puppyball_9452({ { _R[244] }, _C[274] }), _C[17][1], _C[18][1])
+                    _C[23][1].AddSwitch("Maintain Puppy Ball (x10)", nil, "pathpatterns", "maintainball")
+                    _C[23][1].AddSlider("Refresh Puppy Ball Buff At (minutes left)", nil, 1, 14, "pathpatterns", "guidanceat")
                     _C[15][1] = "Farm Showers"
                     _C[17][1] = "autofarm"
                     _C[18][1] = "farmshowers"
