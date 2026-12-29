@@ -36727,6 +36727,10 @@ Crypto_Meteor_Shower_Found_in_5428 = function(__up)
                 if __up[1][1].face.shiftlock and not (AtlasPath.facing and AtlasPath.facing()) then
                     __up[46][1]:handleShiftLock(true)
                 end
+                if AtlasRed.step and AtlasRed.step() then -- Red Main
+                    r4 = 10
+                    return
+                end
                 if AtlasPath.step and AtlasPath.step(r37) then -- My Patterns
                     r4 = 10
                     return
@@ -75509,6 +75513,494 @@ AtlasPathMenu = function(folder, configCell)
 end
 -- ===== End My Patterns =====
 
+-- ===== Added: Red Main (Pepper Patch) =====
+-- Stays inside marks, times X-Flame with Scorching Star, grows the star in flames, and picks for each set of
+-- targets whether to take only the Precise Mark, take all three, or cash in the bag on a line up.
+AtlasRed = { step = nil, fields = { ["Pepper Patch"] = true } }
+
+AtlasRedSetup = function(o)
+    -- o: config, state, name, zone, buffs (cells) and root, humanoid (functions)
+    local RunService = game:GetService("RunService")
+    local RS = game:GetService("ReplicatedStorage")
+    local player = game:GetService("Players").LocalPlayer
+
+    local function settings() return o.config[1].redmain end
+    local function flat(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Z - b.Z) ^ 2) end
+
+    local DISK, SHOT = 4.25, 2.5 -- target size, seconds until the bee shoots
+    pcall(function() SHOT = RS.Config.TargetPracticeBeamDur.Value end)
+    local FLAME_REACH = 15 -- flames this close feed the star
+    local PRECISE, INSPIRE = "8173559749", "2000457501"
+
+    ------------------------------------------------ what's on the field, straight from the game's own events
+    local marks, flames, groups, count = {}, {}, {}, { xflame = nil, star = nil }
+    AtlasRed.data = { marks = marks, flames = flames, groups = groups, count = count }
+
+    AtlasRed.onFX = function(name, d)
+        if type(d) ~= "table" then return end
+        if name == "LocalFlames" then
+            if d.PID == player.UserId and d.P then flames[d.P] = os.clock() + math.min(d.T or 4, 12) end
+        elseif name == "LocalTargetPracticeBeam" then
+            if d.Action == "Make" and d.Player == player then
+                local g = groups[d.FEID]
+                if not g or os.clock() > g.ends then
+                    g = { made = os.clock(), ends = os.clock() + SHOT, list = {} }
+                    groups[d.FEID] = g
+                end
+                table.insert(g.list, { id = d.ID, spot = d.Pos, mark = d.Mark == true, touched = false })
+            elseif d.Action == "Touch" then
+                for _, g in pairs(groups) do
+                    for _, t in ipairs(g.list) do
+                        if t.id == d.ID then t.touched = true end
+                    end
+                end
+            end
+        end
+    end
+    local KINDS = { [PRECISE] = "precise", ["2499540966"] = "pollen", ["2499514197"] = "honey", ["6077288982"] = "festive" }
+    AtlasRed.onStation = function(d, action)
+        if type(d) ~= "table" or not d.Id then return end
+        if action == "AnimDestroy" or action == "Destroy" then marks[d.Id] = nil return end
+        if action ~= "Spawn" then return end
+        if d.Targets then
+            local mine = false
+            for _, who in pairs(d.Targets) do if who == player then mine = true end end
+            if not mine then return end
+        end
+        task.spawn(function()
+            local base = d.Model:WaitForChild("Base", 2)
+            if not base then return end
+            local mark = { model = d.Model, spot = base.Position, radius = d.Radius or 12, kind = "other", made = os.clock() }
+            marks[d.Id] = mark
+            local sign = d.Model:WaitForChild("Sign", 2)
+            local decal = sign and sign:WaitForChild("FrontDecal", 2)
+            if decal then mark.kind = KINDS[decal.Texture:match("%d+") or ""] or "other" end
+        end)
+    end
+    AtlasRed.onPassive = function(list)
+        if type(list) ~= "table" then return end
+        for name, d in pairs(list) do
+            local key = name == "X-Flame" and "xflame" or name == "Scorching Star" and "star" or nil
+            if key and type(d) == "table" then
+                if (d.Action == "Update" or d.Action == "Add") and d.Values then
+                    count[key] = tonumber(d.Values[1])
+                elseif d.Action == "Use" or d.Action == "Remove" then
+                    count[key] = nil
+                end
+            end
+        end
+    end
+    local env = (getgenv and getgenv()) or _G
+    for _, c in ipairs(env.AtlasRedEvents or {}) do pcall(function() c:Disconnect() end) end -- from an earlier run
+    env.AtlasRedEvents = {}
+    for name, handler in pairs({ LocalFX = "onFX", StationEvent = "onStation", PlayerAbilityEvent = "onPassive" }) do
+        local ok = pcall(function()
+            table.insert(env.AtlasRedEvents, RS.Events[name].OnClientEvent:Connect(function(...)
+                if settings() and settings().enabled then AtlasRed[handler](...) end
+            end))
+        end)
+        if not ok then AtlasRed.missing = name end
+    end
+
+    ------------------------------------------------ buffs
+    local tiles
+    pcall(function()
+        local tile = require(RS.Gui.TileDisplay.BuffTile)
+        tiles = debug.getupvalue(tile.GetBuffTile, 1).TilesByTag
+    end)
+    local function serverNow()
+        local ok, now = pcall(function() return workspace:GetServerTimeNow() end)
+        return ok and now or os.time()
+    end
+    local starSince
+    AtlasRed.buffs = function()
+        local cell = o.buffs[1]
+        local b = { precision = 0, precisionLeft = 0, heat = 0, inspire = 0, morph = false, star = cell["Scorching Star Aura"] and true or false }
+        pcall(function()
+            b.precision = tonumber(cell.Precision.Text.Text:match("%d+")) or 1
+            b.precisionLeft = cell.Precision.Percent.Size.Y.Scale * 60
+        end)
+        pcall(function() b.heat = cell.Flame.Size.Y.Scale end)
+        starSince = b.star and (starSince or os.clock()) or nil
+        b.starAge = starSince and os.clock() - starSince or 0
+        if cell.Bear then b.morph = true end
+        if tiles then
+            pcall(function()
+                for name, tile in pairs(tiles) do
+                    if type(name) == "string" and name:find("Bear Morph") and name ~= "Gummy Bear Morph" then b.morph = true end
+                end
+                local inspire = tiles.Inspire
+                if inspire and serverNow() - (inspire.TimerStart or 0) < 5 then b.inspire = inspire.Combo or 1 end
+            end)
+        end
+        return b
+    end
+    local function bagFull()
+        local ok, value = pcall(function() return player.CoreStats.Pollen.Value / player.CoreStats.Capacity.Value * 100 end)
+        return ok and value or 0
+    end
+
+    ------------------------------------------------ picking a place to stand
+    local WORTH = { precise = 3, festive = 2.5, honey = 2, pollen = 2, other = 1.5 }
+    local function tidy()
+        local now = os.clock()
+        for id, m in pairs(marks) do
+            local gone = now - m.made > 60
+            pcall(function() if not m.model.Parent then gone = true end end)
+            if gone then marks[id] = nil end
+        end
+        for spot, ends in pairs(flames) do if now > ends then flames[spot] = nil end end
+        for id, g in pairs(groups) do if now > g.ends + 0.3 then groups[id] = nil end end
+    end
+    local function markWorth(x, z)
+        local total, covered = 0, 0
+        for _, m in pairs(marks) do
+            local edge = math.max(m.radius - 1.5, 2) -- stay a bit inside
+            if (m.spot.X - x) ^ 2 + (m.spot.Z - z) ^ 2 <= edge * edge then
+                total, covered = total + (WORTH[m.kind] or 1.5), covered + 1
+            end
+        end
+        return total, covered
+    end
+    local function preciseMarks()
+        local n = 0
+        for _, m in pairs(marks) do if m.kind == "precise" then n = n + 1 end end
+        return n
+    end
+    -- mode "ready": star and X-Flame are about to go off, so wait near the middle where the X covers the most
+    local bestSpot, bestAt = nil, 0 -- worked out 5 times a second
+    local function pickSpot(root, b, mode)
+        if bestSpot and os.clock() - bestAt < 0.2 then return bestSpot end
+        bestAt = os.clock()
+        local zone = o.zone[1]
+        local list = {}
+        for spot in pairs(flames) do table.insert(list, spot) end
+        local flameWorth = b.star and 0.4 or b.heat < 0.5 and 0.25 or 0.08
+        local most = b.star and 30 or 8
+        local halfX, halfZ = zone.Size.X / 2 - 4, zone.Size.Z / 2 - 4
+        local best, bestScore = nil, -math.huge
+        for x = zone.Position.X - halfX, zone.Position.X + halfX, 3.5 do
+            for z = zone.Position.Z - halfZ, zone.Position.Z + halfZ, 3.5 do
+                local score = markWorth(x, z)
+                local near, spread = 0, 0
+                for _, f in ipairs(list) do
+                    local d = (f.X - x) ^ 2 + (f.Z - z) ^ 2
+                    if d <= FLAME_REACH ^ 2 then near, spread = near + 1, spread + d end
+                end
+                score = score + math.min(near, most) * flameWorth - (near > 0 and spread / near / 4000 or 0)
+                score = score - math.sqrt((x - root.Position.X) ^ 2 + (z - root.Position.Z) ^ 2) * 0.012
+                local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
+                score = score - (mode == "ready" and math.max(0, out - 15) * 0.15 or out * 0.004)
+                if score > bestScore then best, bestScore = Vector3.new(x, root.Position.Y, z), score end
+            end
+        end
+        bestSpot = best
+        return best
+    end
+
+    ------------------------------------------------ tokens
+    local BATTLE = { ["65867881"] = true, ["1629649299"] = true, ["1472256444"] = true, ["253828517"] = true, ["4519549299"] = true,
+        ["4528208186"] = true, ["4528414666"] = true, ["3582519526"] = true, ["1629547638"] = true }
+    local BOOST = { ["1442859163"] = true, ["1442863423"] = true }
+    local VALUE = { [INSPIRE] = 9, [PRECISE] = 7, ["4528208186"] = 5, ["4519549299"] = 5, ["1442859163"] = 4, ["1442863423"] = 3, ["1629649299"] = 4,
+        ["253828517"] = 4, ["1472256444"] = 5, ["1629547638"] = 5, ["2499540966"] = 5, ["2499514197"] = 5, ["6077288982"] = 6, ["4528379338"] = 5 }
+    local function spotOf(key, value)
+        if (type(key) == "number" or type(key) == "string") and value ~= nil then key = value end
+        if type(key) == "boolean" or type(key) == "number" then return nil end
+        local ok, position = pcall(function() return key.Position end)
+        return ok and position or nil
+    end
+    local skipped = {}
+    local function pickToken(root, b, hold, home, speed)
+        local zone = o.zone[1]
+        local best, bestScore = nil, 0
+        local anyMark = next(marks) ~= nil
+        local function consider(key, spot, value, wait, reach, big)
+            if skipped[key] and os.clock() < skipped[key] then return end
+            if math.abs(spot.X - zone.Position.X) > zone.Size.X / 2 or math.abs(spot.Z - zone.Position.Z) > zone.Size.Z / 2 then return end
+            if anyMark and not big then
+                local _, covered = markWorth(spot.X, spot.Z)
+                if covered == 0 then
+                    -- just outside a mark is fine, further away isn't worth leaving for
+                    local edge = math.huge
+                    for _, m in pairs(marks) do edge = math.min(edge, flat(m.spot, spot) - m.radius) end
+                    if edge > 2 then return end
+                    value = value * 0.6
+                end
+            end
+            if b.star and not big and home and flat(spot, home) > FLAME_REACH then return end
+            local score = value / (flat(spot, root.Position) / speed + wait + 0.15)
+            if score > bestScore then best, bestScore = { key = key, spot = spot, wait = wait, reach = reach }, score end
+        end
+        for token in pairs(o.state[1].tokens or {}) do
+            local ok, id = pcall(function() return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:match("%d+") end)
+            if ok and id then
+                local value = VALUE[id] or 1.5
+                if hold and BATTLE[id] then value = 0 end -- saving X-Flame for the star
+                if hold and BOOST[id] then value = value + 3 end
+                -- Star's up and X-Flame is nearly ready: a few battle tokens set it off, so those come first
+                local rush = settings().xflame and b.star and (count.xflame or 0) >= 17 and BATTLE[id]
+                if rush then value = value + 8 end
+                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE or rush) end -- otherwise it stays in the marks
+            end
+        end
+        for key, value in pairs(o.state[1].petals or {}) do
+            local spot = spotOf(key, value)
+            if spot then consider(key, spot, 4, 0, 4) end
+        end
+        for key, value in pairs(o.state[1].dupedtokens or {}) do
+            local spot = spotOf(key, value)
+            if spot and not hold then consider(type(value) == "table" and value or key, spot, 4, 0.9, 3) end
+        end
+        return best
+    end
+    -- Catching a falling star gives Inspire
+    local seen = setmetatable({}, { __mode = "k" })
+    local function pickShower(root, speed)
+        local best, bestSpot, bestLand
+        for key, value in pairs(o.state[1].showers or {}) do
+            local spot = spotOf(key, value)
+            if spot and type(key) ~= "number" then
+                seen[key] = seen[key] or os.clock()
+                local land = seen[key] + 1.9
+                local left, travel = land - os.clock(), flat(spot, root.Position) / speed
+                if left > -0.1 and travel <= left + 0.3 and left - travel < 0.5 and (not bestLand or land < bestLand) then
+                    best, bestSpot, bestLand = key, spot, land
+                end
+            end
+        end
+        return best, bestSpot, bestLand
+    end
+
+    ------------------------------------------------ targets
+    local ORDERS = { { 1, 2, 3 }, { 1, 3, 2 }, { 2, 1, 3 }, { 2, 3, 1 }, { 3, 1, 2 }, { 3, 2, 1 } }
+    local function walkTime(from, spots, speed)
+        local total = 0
+        for _, s in ipairs(spots) do
+            total = total + math.max(0, flat(from, s) - DISK * 0.6) / speed
+            from = s
+        end
+        return total
+    end
+    -- Quickest order through the targets that aren't touched yet
+    local function fullRoute(g, from, speed)
+        local best, bestTime
+        for _, order in ipairs(ORDERS) do
+            local route, spots = {}, {}
+            for _, i in ipairs(order) do
+                local t = g.list[i]
+                if t and not t.touched then table.insert(route, t) table.insert(spots, t.spot) end
+            end
+            local time = walkTime(from, spots, speed)
+            if not bestTime or time < bestTime then best, bestTime = route, time end
+        end
+        return best, bestTime or 0
+    end
+    -- "mark" = only the farthest, "full" = all three, "cash" = all three and stand on the last one for the shot, "leave" = none
+    AtlasRed.decide = function(g, from, speed, b, bag, held)
+        local left = g.ends - os.clock() - 0.35
+        local markTarget, otherTouched = nil, false
+        for _, t in ipairs(g.list) do
+            if t.mark then markTarget = t elseif t.touched then otherTouched = true end
+        end
+        local _, need = fullRoute(g, from, speed)
+        local canFull = #g.list == 3 and need < left
+        local canMark = markTarget and not otherTouched and #g.list == 3 and walkTime(from, { markTarget.spot }, speed) * 1.25 < left
+        local cashAt = settings().cashat
+        local lineUp = b.morph or b.inspire > 0
+        if canFull and lineUp and bag >= cashAt then return "cash" end
+        -- The star is worth the most once it has grown, so early on take marks and save the big shots for late
+        if canFull and b.star and b.starAge >= 25 and bag >= cashAt then return "cash" end
+        if canFull and (b.precision < 10 or b.precisionLeft < 20) then return bag >= cashAt and "cash" or "full" end
+        if canMark and held < 3 then return "mark" end
+        if canFull and bag >= math.max(cashAt, 90) then return "cash" end
+        if otherTouched and canFull then return "full" end
+        return "leave" -- targets you skip turn into Red Boost tokens, which build the next star
+    end
+
+    -- Go to a spot without stepping on the targets it's leaving alone
+    local function goAround(from, to, keepOff)
+        for _, s in ipairs(keepOff) do
+            local dx, dz = to.X - from.X, to.Z - from.Z
+            local length = math.sqrt(dx * dx + dz * dz)
+            if length > 0.5 then
+                dx, dz = dx / length, dz / length
+                local along = (s.X - from.X) * dx + (s.Z - from.Z) * dz
+                local side = (s.X - from.X) * -dz + (s.Z - from.Z) * dx
+                if along > -2 and along < length + 3 and math.abs(side) < 6.5 then
+                    local push = side >= 0 and -1 or 1
+                    return Vector3.new(s.X + -dz * push * 8 + dx * 2, to.Y, s.Z + dx * push * 8 + dz * 2)
+                end
+            end
+        end
+        return to
+    end
+    local function leftAlone()
+        local list = {}
+        for _, g in pairs(groups) do
+            if (g.plan == "mark" or g.plan == "leave") and os.clock() < g.ends then
+                for _, t in ipairs(g.list) do
+                    if not t.touched and not (g.plan == "mark" and t.mark) then table.insert(list, t.spot) end
+                end
+            end
+        end
+        return list
+    end
+
+    ------------------------------------------------ doing it
+    local function around(middle, from, size)
+        local turn = math.atan2(from.Z - middle.Z, from.X - middle.X) + math.rad(100)
+        return Vector3.new(middle.X + math.cos(turn) * size, from.Y, middle.Z + math.sin(turn) * size)
+    end
+    AtlasRed.stats = { mark = 0, full = 0, cash = 0, leave = 0 }
+    AtlasRed.status = "off"
+
+    AtlasRed.active = function()
+        local cfg = settings()
+        return cfg and cfg.enabled and AtlasRed.fields[o.name[1]] and o.zone[1] ~= nil
+    end
+    local stuckAt, stuckTime = nil, 0
+    AtlasRed.step = function()
+        if not AtlasRed.active() then return false end
+        local began = os.clock()
+        while os.clock() - began < 4 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or not AtlasRed.active() then return true end
+            local zone = o.zone[1]
+            if math.abs(root.Position.X - zone.Position.X) > zone.Size.X / 2 + 25 or math.abs(root.Position.Z - zone.Position.Z) > zone.Size.Z / 2 + 25 then
+                return false -- not at the field yet, let Atlas walk there
+            end
+            tidy()
+            local speed = math.max(humanoid.WalkSpeed, 8)
+            local b, bag = AtlasRed.buffs(), bagFull()
+            local aim, circle, doing = nil, nil, nil
+
+            -- 1. Targets
+            local group
+            for _, g in pairs(groups) do
+                if os.clock() < g.ends and (#g.list >= 3 or os.clock() - g.made > 0.15) then
+                    if not g.plan then
+                        g.plan = settings().precise and AtlasRed.decide(g, root.Position, speed, b, bag, preciseMarks()) or "leave"
+                        AtlasRed.stats[g.plan] = AtlasRed.stats[g.plan] + 1
+                    elseif g.plan == "mark" then
+                        for _, t in ipairs(g.list) do
+                            if not t.mark and t.touched then -- stepped on the wrong one, so get them all instead
+                                local _, need = fullRoute(g, root.Position, speed)
+                                g.plan = need < g.ends - os.clock() - 0.3 and "full" or "leave"
+                            end
+                        end
+                    end
+                    if g.plan ~= "leave" and (not group or g.ends < group.ends) then
+                        local open = false
+                        for _, t in ipairs(g.list) do if not t.touched and (g.plan ~= "mark" or t.mark) then open = true end end
+                        if open or g.plan == "cash" then group = g end
+                    end
+                end
+            end
+            local keepOff = leftAlone()
+            if group then
+                if group.plan == "mark" then
+                    for _, t in ipairs(group.list) do if t.mark then aim = t.spot end end
+                    doing = "Precise Mark"
+                else
+                    local route = fullRoute(group, root.Position, speed)
+                    if route[1] then
+                        aim, group.last = route[1].spot, route[1].spot
+                    elseif group.last then
+                        circle = group.last -- all three are lit: stay on this one until it shoots
+                    end
+                    doing = group.plan == "cash" and "Cashing in" or "All 3 targets"
+                end
+            end
+
+            local star, xflame = count.star, count.xflame
+            local hold = settings().xflame and not b.star and xflame ~= nil and xflame >= 21 and star ~= nil and star >= 10
+            local mode = hold and star >= 24 and "ready" or nil
+            local home = pickSpot(root, b, mode)
+
+            -- 2. Falling stars for Inspire
+            if not aim and not circle then
+                local key, spot, land = pickShower(root, speed)
+                if key and spot then
+                    if flat(spot, root.Position) < 2.5 then circle = spot else aim = spot end
+                    doing = "Star shower"
+                end
+            end
+            -- 3. Tokens and petals inside the marks
+            if not aim and not circle then
+                local token = pickToken(root, b, hold, home, speed)
+                if token then
+                    if token.wait > 0 and flat(token.spot, root.Position) < 2 then circle = token.spot else aim = token.spot end
+                    if flat(token.spot, root.Position) < 1.5 and token.wait == 0 then skipped[token.key] = os.clock() + 3 end
+                    if token.wait > 0 and circle then
+                        token.since = AtlasRed.waitKey == token.key and AtlasRed.waitSince or os.clock()
+                        AtlasRed.waitKey, AtlasRed.waitSince = token.key, token.since
+                        if os.clock() - token.since > 1.5 then skipped[token.key] = os.clock() + 5 end
+                    end
+                    doing = hold and "Saving X-Flame for the star" or b.star and "Growing the star" or "Tokens in marks"
+                end
+            end
+            -- 4. The best marks and flames
+            if not aim and not circle and home then
+                if flat(home, root.Position) < 3 then circle = home else aim = home end
+                doing = b.star and "Growing the star" or mode and "Ready for X-Flame + star" or next(marks) and "In marks" or "Looking for marks"
+            end
+            AtlasRed.status = doing or "Waiting"
+
+            local goal = aim or circle and around(circle, root.Position, group and 1.2 or 2)
+            if goal then
+                if #keepOff > 0 then goal = goAround(root.Position, goal, keepOff) end
+                local hx, hz = zone.Size.X / 2, zone.Size.Z / 2
+                humanoid:MoveTo(Vector3.new(math.clamp(goal.X, zone.Position.X - hx, zone.Position.X + hx), root.Position.Y,
+                    math.clamp(goal.Z, zone.Position.Z - hz, zone.Position.Z + hz)))
+            end
+            if not stuckAt or flat(stuckAt, root.Position) > 1.5 or circle then
+                stuckAt, stuckTime = root.Position, os.clock()
+            elseif os.clock() - stuckTime > 0.5 then
+                humanoid.Jump = true
+                bestSpot = nil
+            end
+            RunService.Heartbeat:Wait()
+        end
+        return true
+    end
+end
+
+AtlasRedMenu = function(folder, configCell)
+    folder.AddSwitch("Red Main In Pepper Patch", nil, "redmain", "enabled")
+    local label = folder.AddLabel("Red Main: off")
+    local label2 = folder.AddLabel("X-Flame ? | Star ?")
+    for _, item in ipairs({ label, label2 }) do
+        item.TextWrapped = false
+        item.TextTruncate = Enum.TextTruncate.AtEnd
+    end
+    folder.AddSwitch("Time X-Flame With Scorching Star", nil, "redmain", "xflame")
+    folder.AddSwitch("Go For Targets And Precise Marks", nil, "redmain", "precise")
+    folder.AddSlider("Cash In On Line Ups At (bag %)", nil, 10, 100, "redmain", "cashat")
+    local env = (getgenv and getgenv()) or _G
+    env.AtlasRedRun = (env.AtlasRedRun or 0) + 1
+    local runId = env.AtlasRedRun
+    task.spawn(function()
+        task.wait(5)
+        local atlasGui = _G.atlas
+        while env.AtlasRedRun == runId and _G.atlas == atlasGui do
+            pcall(function()
+                local s, c = AtlasRed.stats, AtlasRed.data.count
+                if not configCell[1].redmain.enabled then
+                    label.Text = "Red Main: off"
+                elseif AtlasRed.missing then
+                    label.Text = "Can't read " .. AtlasRed.missing
+                else
+                    label.Text = "Red Main: " .. (AtlasRed.active() and AtlasRed.status or "not in Pepper Patch")
+                end
+                label2.Text = string.format("X-Flame %s/25 | Star %s/30 | %d mark %d full %d cash", tostring(c.xflame or "-"), tostring(c.star or "-"), s.mark, s.full, s.cash)
+            end)
+            task.wait(0.5)
+        end
+    end)
+end
+-- ===== End Red Main =====
+
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
     local _for_idx, _for_lim, _for_step = {}, {}, {}
@@ -75966,6 +76458,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
+        _C[221][1].redmain = { enabled = false, xflame = true, precise = true, cashat = 60 }
         _C[221][1].convertfield = {
             enabled = false,
             bamboo1 = 55, bamboo2 = 57, bamboo3 = 57, bamboo4 = 57,
@@ -136604,6 +137097,10 @@ AtlasBSS_Main = function(...)
         _R[373] = Helper_Token_4812({ { _R[358] }, { _R[371] }, { _R[359] }, { _R[365] }, { _R[363] }, { _R[367] }, { _R[366] }, { _R[360] }, { _R[370] }, { _R[369] }, _C[372] })
         _C[372][1] = bit32.bxor(_C[372][1], bit32.bor(268452882 - 4257141995, 0))
         _R[374] = fn_6929({ { _R[373] }, _C[353], { _R[272] }, _C[221], { _R[231] }, { _R[251] }, { _R[225] } })
+        AtlasRedSetup({
+            config = _C[221], state = _C[274], buffs = _C[319], name = _C[266], zone = _C[264],
+            root = _R[224], humanoid = _R[225],
+        })
         AtlasPathSetup({
             config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], zone = _C[264], name = _C[266], tokenIds = { _R[355] },
             root = _R[224], humanoid = _R[225],
@@ -139092,6 +139589,7 @@ AtlasBSS_Main = function(...)
                     AtlasAutoGlitter(_C[23][1].AddFolder("Auto Glitter"), _C[221], _C[235], _C[222])
                     AtlasPathMenu(_R[263].farming.AddFolder("My Patterns"), _C[221])
                     AtlasConvertMenu(_R[263].farming.AddFolder("Convert By Field Boost"), _C[221], _C[319], _C[266])
+                    AtlasRedMenu(_R[263].farming.AddFolder("Red Main"), _C[221])
                     _C[7][1] = _C[23][1].AddFolder
                     _R[28] = _C[7][1]("Dispensers")
                     _C[7][1] = _C[23][1].AddFolder
