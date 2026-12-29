@@ -75821,7 +75821,7 @@ AtlasRedSetup = function(o)
         end
     end
     -- Digital Bee's tokens: stand on one until its ring fills. A Smiley sets off every other one at the same time.
-    local SMILEY = "5877939956"
+    local SMILEY, LINK = "5877939956", "1629547638"
     local BEARS = { ["1472425802"] = true, ["1472580249"] = true, ["1472532912"] = true, ["2032949183"] = true,
         ["1472491940"] = true, ["1489734171"] = true, ["1837410537"] = true }
     AtlasRed.onDigital = function(d)
@@ -75829,7 +75829,7 @@ AtlasRedSetup = function(o)
         local id = tostring(d.Icon or ""):match("%d+") or ""
         local lasts = 12
         pcall(function() lasts = d.EndTime - workspace.ServerTime.Value end)
-        digital[d.ID] = { spot = d.Pos, kind = id == SMILEY and "smiley" or BEARS[id] and "bear" or id == PRECISE and "precise" or "token", ends = os.clock() + math.clamp(lasts, 1, 60) }
+        digital[d.ID] = { spot = d.Pos, kind = id == SMILEY and "smiley" or BEARS[id] and "bear" or id == PRECISE and "precise" or id == LINK and "link" or "token", ends = os.clock() + math.clamp(lasts, 1, 60) }
     end
     AtlasRed.onPetalGone = function(id) if id ~= nil then petals[id] = nil end end
     AtlasRed.onDigitalGone = function(d)
@@ -76175,7 +76175,7 @@ AtlasRedSetup = function(o)
         local wanted = o.tokenIds and o.tokenIds[1] and o.tokenIds[1].autofarm
         for token, value in pairs(o.state[1].tokenlink or {}) do -- Token Link picks up every token on the field
             local spot = spotOf(token, value)
-            if spot and not hold and plan ~= "wait" and fromPrecise(spot) <= 20 then consider(token, spot, 14, 0, 3.5, true) end
+            if spot and not hold and plan ~= "wait" and (b.star or fromPrecise(spot) <= 20) then consider(token, spot, b.star and 35 or 14, 0, 3.5, true) end
         end
         for token in pairs(o.state[1].tokens or {}) do
             local id = tokenId(token)
@@ -76241,8 +76241,8 @@ AtlasRedSetup = function(o)
         local saving = AtlasRed.smileyWaiting -- leave them for the Smiley, each one makes it stronger
         local early = b.star and not b.big or plan ~= nil -- worth more once the star is big
         for id, d in pairs(digital) do
-            if (d.kind == "precise" or d.kind == "bear" or atlas("farmdupedtokens")) and (d.kind == "precise" or d.kind ~= "smiley" and not hold and not saving and not (early and d.ends - os.clock() > 5)) and d.ends - os.clock() > flat(d.spot, root.Position) / speed + 1.2 then
-                consider(id, d.spot, d.kind == "precise" and 60 or d.kind == "bear" and 2 or 4, 1, 3, d.kind == "precise")
+            if (d.kind == "precise" or d.kind == "bear" or d.kind == "link" and b.star or atlas("farmdupedtokens")) and (d.kind == "precise" or d.kind == "link" and b.star or d.kind ~= "smiley" and not hold and not saving and not (early and d.ends - os.clock() > 5)) and d.ends - os.clock() > flat(d.spot, root.Position) / speed + 1.2 then
+                consider(id, d.spot, (d.kind == "precise" or d.kind == "link" and b.star) and 60 or d.kind == "bear" and 2 or 4, 1, 3, d.kind == "precise" or d.kind == "link" and b.star)
             end
         end
         locked = best and best.key
@@ -76385,13 +76385,15 @@ AtlasRedSetup = function(o)
         local lineUp = b.morph or b.inspire > 0
         local gap = math.clamp((AtlasRed.targetGap or 8) * 1.4 + 2, 8, 25)
         if b.star then
-            -- All 3 with every buff up is where the honey is: they empty the bag when you're shot on the last one
+            -- All 3 grab every token on the field like a Token Link. It never stays for the shot in a star: being shot on a
+            -- target uses up all Flame Heat.
             local up = preciseMarks(1)
             local grown = b.big or b.starAge >= 12
-            if grown and canFull and bag >= cashAt and (up >= 2 or up >= 1 and (lineUp or b.starAge >= 25)) then return "cash" end
+            local x = settings().xflame and count.xflame or 0
+            if canFull and (held >= 3 or up >= 2 and grown and (lineUp or b.starAge >= 25) or up >= 1 and x >= 15) then return "full" end
             if waiting and held < 3 then return "wait" end
             if canMark and held < 3 then return "mark" end
-            if canFull then return "cash" end
+            if canFull then return "full" end
         else
             -- Before the star all 3 only give tokens and Precision, so the purple one alone comes first
             if canFull and held >= 2 and b.precision >= 5 and b.precisionLeft < gap then return "full" end
@@ -76578,6 +76580,37 @@ AtlasRedSetup = function(o)
         local cfg = settings()
         return cfg and cfg.enabled and AtlasRed.fields[o.name[1]] and o.zone[1] ~= nil
     end
+    -- Flame Heat has to be full in a star and right before one
+    local function saveHeat(b) return b.star or (count.star or 0) >= 22 end
+    -- Lit targets get shot at. While heat matters, be off all of them by then.
+    local function stepOff(goal, root, b)
+        if not saveHeat(b) then return goal end
+        local now, clearOf = os.clock(), DISK + 1.6
+        for _ = 1, 2 do
+            for _, g in pairs(groups) do
+                for _, t in ipairs(g.list) do
+                    local left = (t.ends or g.ends) - now
+                    if t.touched and left > -0.15 then
+                        local here = flat(root.Position, t.spot) < clearOf
+                        -- standing or stopping on it: go to the closest edge. Just crossing it early on is fine.
+                        if flat(goal, t.spot) < clearOf or here and left < 0.8 then
+                            local from = flat(goal, t.spot) > 0.5 and goal or root.Position
+                            local dx, dz = from.X - t.spot.X, from.Z - t.spot.Z
+                            local length = math.sqrt(dx * dx + dz * dz)
+                            if length < 0.3 then dx, dz, length = 1, 0, 1 end
+                            if flat(goal, t.spot) < clearOf then
+                                goal = Vector3.new(t.spot.X + dx / length * (clearOf + 0.6), goal.Y, t.spot.Z + dz / length * (clearOf + 0.6))
+                            elseif left < 0.5 and flat(root.Position, t.spot) > 0.3 then
+                                local out = math.max(flat(root.Position, t.spot), 0.3)
+                                goal = Vector3.new(t.spot.X + (root.Position.X - t.spot.X) / out * (clearOf + 0.6), goal.Y, t.spot.Z + (root.Position.Z - t.spot.Z) / out * (clearOf + 0.6))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return goal
+    end
     local stuckAt, stuckTime, prepSince = nil, 0, nil
     AtlasRed.step = function()
         if not AtlasRed.active() then letGo() return false end
@@ -76634,7 +76667,7 @@ AtlasRedSetup = function(o)
                         end
                         if #g.list < 3 and g.plan ~= "mark" and os.clock() - g.made < 1.5 then open = true end
                         -- Standing on the purple one when it's shot also empties the bag, so with a full bag it stays there
-                        local stay = g.plan == "mark" and purple and purple.touched and os.clock() < (purple.ends or g.ends) and (bag >= settings().cashat)
+                        local stay = g.plan == "mark" and purple and purple.touched and not saveHeat(b) and os.clock() < (purple.ends or g.ends) and (bag >= settings().cashat)
                         if open or stay or g.plan == "cash" then group = g end
                     end
                 end
@@ -76666,10 +76699,10 @@ AtlasRedSetup = function(o)
                     local route = fullRoute(group, root.Position, speed)
                     if route[1] then
                         aim, group.last = route[1].spot, route[1].spot
-                    elseif group.last then
+                    elseif group.last and not (saveHeat(b) and #group.list >= 3) then
                         circle = group.last -- all three are lit: stay on this one until it shoots
                     end
-                    doing = group.plan == "cash" and "Cashing in" or "All 3 targets"
+                    if aim or circle then doing = group.plan == "cash" and "Cashing in" or "All 3 targets" end
                 end
             end
 
@@ -76792,6 +76825,21 @@ AtlasRedSetup = function(o)
             local goal = aim or circle -- standing on something: stay put on it
             if goal then
                 if #keepOff > 0 then goal = goAround(root.Position, goal, keepOff) end
+                local lighting = false
+                if group and aim then
+                    for _, t in ipairs(group.list) do
+                        if not t.touched and (t.ends or group.ends) - os.clock() > 0.4 and (group.plan ~= "mark" or t.mark) then lighting = true end
+                    end
+                end
+                if lighting and saveHeat(b) then -- the next one overlaps one that's about to be shot: too late for it
+                    for _, g in pairs(groups) do
+                        for _, t in ipairs(g.list) do
+                            local left = (t.ends or g.ends) - os.clock()
+                            if t.touched and left < 0.65 and left > -0.15 and (flat(t.spot, goal) < DISK + 0.5 or flat(t.spot, root.Position) < DISK + 0.5) then lighting = false end
+                        end
+                    end
+                end
+                if not lighting then goal = stepOff(goal, root, b) end
                 local over = onTarget and 3 or 0 -- the purple target can sit right on the edge
                 local hx, hz = zone.Size.X / 2 + over, zone.Size.Z / 2 + over
                 humanoid:MoveTo(Vector3.new(math.clamp(goal.X, zone.Position.X - hx, zone.Position.X + hx), root.Position.Y,
@@ -76826,7 +76874,7 @@ AtlasRedMenu = function(folder, configCell)
     folder.AddSwitch("Show Status On Screen", nil, "redmain", "overlay")
     folder.AddSwitch("Work On Blooms", nil, "redmain", "blooms")
     folder.AddSwitch("Save Smileys For The Star", nil, "redmain", "smileys")
-    folder.AddSlider("Cash In On Line Ups At (bag %)", nil, 10, 100, "redmain", "cashat")
+    folder.AddSlider("Empty Bag On Targets At (bag %, not in a star)", nil, 10, 100, "redmain", "cashat")
     local env = (getgenv and getgenv()) or _G
     if env.AtlasRedGui then pcall(function() env.AtlasRedGui:Destroy() end) end
     local screen
