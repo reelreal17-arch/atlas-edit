@@ -14,6 +14,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - My Patterns: priority tokens (Atlas's "Priority Tokens" list) come before bubbles and the puppy ball, and honey tokens are skipped
 - Tadskirt patterns walk 2 straight lines and back; "Two Lines Side By Side" goes up one line and down the other
 - My Patterns: duped tokens come before bubbles and other tokens, and get fully charged before it leaves
+- "Go For Every Petal": patterns leave for each petal in the field in time to catch it when it lands
+- Alts that stay on one spot for 5 seconds find a way out by themselves; status text on screen shows what the pattern is doing
 - Farm Near Position: each alt only takes combo coconuts and fuzz bombs on its own side
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen

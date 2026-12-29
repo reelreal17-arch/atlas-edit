@@ -74643,7 +74643,7 @@ AtlasPathSetup = function(o)
         dupedtokens = "Digital Tokens", -- grabDuped below
         dupedbear = "Digital Tokens",
         dupedsmiley = "Digital Tokens",
-        fuzzbombs = "Fuzz Bombs",
+        fuzzbombs = "Fuzz Bombs", -- (petals: also see findPetal)
         petals = "Petals",
         bubbles = "never", -- alts leave them for the main, mains pop them from under balloons (below)
         tokens = "tokens", -- picked up by grabToken below, so Atlas's own collector doesn't see them
@@ -74696,6 +74696,7 @@ AtlasPathSetup = function(o)
     end
 
     local active -- the path being walked right now
+    local busyUntil = 0
     local returning = false -- on the way back to where it left the path
     local heading = nil -- the point an alt is walking to, so it can ignore things behind it
     local noDigitalUntil, noPickupUntil = 0, 0
@@ -74764,6 +74765,7 @@ AtlasPathSetup = function(o)
             local kind = BUCKETS[bucket]
             if not kind or not active or type(real) ~= "table" then return real end
             local out = {}
+            if bucket == "petals" and settings().petalsfirst ~= false and AtlasPath.petalsWork then return out end
             if kind == "tokens" or kind == "Digital Tokens" then return out end -- both are picked up below
             if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo) then
                 for key, value in pairs(real) do
@@ -74790,6 +74792,72 @@ AtlasPathSetup = function(o)
             return o.config[1][key]
         end,
     })
+    ------------------------------------------------ petals: be under every one when it comes down
+    local doing = "starting"
+    local petals, petalsWork = {}, false
+    do
+        local env = (getgenv and getgenv()) or _G
+        for _, c in ipairs(env.AtlasPathEvents or {}) do pcall(function() c:Disconnect() end) end -- from an earlier run
+        env.AtlasPathEvents = {}
+        petalsWork = pcall(function()
+            local events = game:GetService("ReplicatedStorage").Events
+            table.insert(env.AtlasPathEvents, events.LocalFX.OnClientEvent:Connect(function(name, d)
+                if name == "PluckedPetal" and type(d) == "table" and d.GoalPos then
+                    petals[d.ID or d.GoalPos] = { spot = d.GoalPos, ends = os.clock() + (d.Duration or 2) }
+                end
+            end))
+            pcall(function()
+                table.insert(env.AtlasPathEvents, events.PetalCollected.OnClientEvent:Connect(function(id)
+                    if id ~= nil then petals[id] = nil end
+                end))
+            end)
+        end)
+    end
+    AtlasPath.petalsWork = petalsWork
+    -- The next petal it has to leave for now. Earliest one first, and none it can't reach in time.
+    local function findPetal(path, root)
+        if not petalsWork or settings().petalsfirst == false then return nil end
+        local humanoid = o.humanoid()
+        local speed = math.max(humanoid and humanoid.WalkSpeed or 16, 8)
+        local now, best, bestLatest = os.clock(), nil, math.huge
+        for id, petal in pairs(petals) do
+            local spot = petal.spot
+            if now > petal.ends + 0.25 then
+                petals[id] = nil
+            elseif not petal.skip and math.abs(spot.X - path.center.X) < path.halfX + 3 and math.abs(spot.Z - path.center.Z) < path.halfZ + 3
+                and (not path.side or pathDistance(path, spot.X, spot.Z) == 0)
+                and AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot }) then
+                local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+                local latest = petal.ends - math.max(0, away - 3) / speed -- when it has to start walking
+                if latest > now - 0.2 and latest - now < 0.45 and petal.ends < bestLatest then
+                    best, bestLatest = petal, petal.ends
+                end
+            end
+        end
+        return best
+    end
+    local function grabPetals(path)
+        local started, movedFrom, movedAt = os.clock(), nil, os.clock()
+        while os.clock() - started < 8 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            local petal = findPetal(path, root)
+            if not petal then return end
+            busyUntil = os.clock() + 8
+            local spot = petal.spot
+            AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
+            local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+            if away < 4 or not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
+                movedFrom, movedAt = root.Position, os.clock()
+            elseif os.clock() - movedAt > 1 then
+                petal.skip = true
+            elseif os.clock() - movedAt > 0.3 then
+                AtlasSidestep(humanoid, root.Position, spot)
+            end
+            RunService.Heartbeat:Wait()
+        end
+    end
+
     ------------------------------------------------ showers and coconuts: leave the path just in time
     local FALL = { showers = 1.9, coconuts = 2.4 }
     local firstSeen = setmetatable({}, { __mode = "k" })
@@ -74821,7 +74889,7 @@ AtlasPathSetup = function(o)
     local collect = o.makeCollector({ seenConfig }, { seenState })
 
     ------------------------------------------------ facing
-    local busyUntil, gyro, look = 0, nil, nil
+    local gyro, look = nil, nil
     -- Returns the spot to face from or toward, and 1 (toward it) or -1 (away from it)
     local function faceSpot(path, position)
         local mode = settings().face
@@ -75134,6 +75202,7 @@ AtlasPathSetup = function(o)
         while os.clock() - started < 4 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            if findPetal(path, root) then return end
             local ball, spot = findBall(path, root)
             if not ball then return end
             local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
@@ -75281,7 +75350,7 @@ AtlasPathSetup = function(o)
         while os.clock() - started < 3 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
-            if interrupt and interrupt(root) then return end
+            if findPetal(path, root) or (interrupt and interrupt(root)) then return end
             local bubble, aim = findBubble(path, root)
             if not bubble then return end
             busyUntil = os.clock() + 8
@@ -75357,7 +75426,7 @@ AtlasPathSetup = function(o)
         while os.clock() - started < 3 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return false end
-            if nextFalling(root, speed) or (interrupt and interrupt(root)) then return false end
+            if nextFalling(root, speed) or findPetal(path, root) or (interrupt and interrupt(root)) then return false end
             local listed = token and (o.state[1].tokens[token] or o.state[1].tokenlink[token])
             if not listed or os.clock() >= nextPick or tokenGone(token) then
                 local before = token
@@ -75417,7 +75486,7 @@ AtlasPathSetup = function(o)
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
             local token = findFrog(path, root)
-            if not token then return end
+            if not token or findPetal(path, root) then return end
             busyUntil = os.clock() + 8
             AtlasWalk(humanoid, Vector3.new(token.Position.X, root.Position.Y, token.Position.Z))
             if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
@@ -75483,6 +75552,8 @@ AtlasPathSetup = function(o)
     -- Same rules as Atlas: skip brand new ones, bears only without a morph, Smileys after "Smiley Token Wait Duration".
     -- Takes the ones ticked in "Allowed Duped Tokens" and in "Priority Tokens".
     local dupeDone = setmetatable({}, { __mode = "k" })
+    local dupeTurn = setmetatable({}, { __mode = "k" }) -- how far the ring was when it got there
+    local pending -- one it left for a petal
     local tracked = -math.huge
     local function trackDuped()
         if os.clock() - tracked < 5 or not choice("Digital Tokens") then return end
@@ -75502,8 +75573,19 @@ AtlasPathSetup = function(o)
         end)
         return ok and over
     end
+    local function charging(token)
+        if type(token) == "table" then return token.ChargeStart ~= nil end
+        local ok, turn = pcall(function() return token.Attachment.BillboardGuiBack.FrontCircle1.Rotation end)
+        if not ok then return true end
+        dupeTurn[token] = dupeTurn[token] or turn
+        return math.abs(turn - dupeTurn[token]) > 1
+    end
     local function findDuped(path, root)
         if not choice("Digital Tokens") then return nil end
+        if pending then
+            if os.clock() < pending.till and not dupeOver(pending.bucket, pending.key, pending.token) then return pending end
+            pending = nil
+        end
         local best, bestDistance = nil, math.huge
         for _, bucket in ipairs({ "dupedsmiley", "dupedbear", "dupedtokens" }) do
             local wait = bucket == "dupedbear" and 10 or bucket == "dupedsmiley" and (o.config[1].autofarm.smileytime or 4) or 2
@@ -75538,13 +75620,22 @@ AtlasPathSetup = function(o)
         while os.clock() - started < 12 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            if findPetal(path, root) then -- comes back to it afterwards, even if it's behind an alt by then
+                if not pending or pending.token ~= duped.token then duped.till = os.clock() + 12 end
+                pending = duped
+                return
+            end
             if dupeOver(duped.bucket, duped.key, duped.token) then break end
             if arrived and os.clock() - arrived > 6 then break end
+            if arrived and os.clock() - arrived > 2 and not charging(duped.token) then break end -- it isn't working
             busyUntil = os.clock() + 8
             local spot = duped.spot
             local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
             if away < 3 then
-                arrived = arrived or os.clock()
+                if not arrived then
+                    arrived = os.clock()
+                    charging(duped.token)
+                end
                 humanoid:MoveTo(around(Vector3.new(spot.X, root.Position.Y, spot.Z), root.Position))
             else
                 AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
@@ -75559,7 +75650,7 @@ AtlasPathSetup = function(o)
             end
             RunService.Heartbeat:Wait()
         end
-        dupeDone[duped.token] = true
+        dupeDone[duped.token], pending = true, nil
     end
 
     local walk = { id = nil, index = 1, last = 0 }
@@ -75577,6 +75668,7 @@ AtlasPathSetup = function(o)
     end
     local function keepMoving()
         local root, humanoid = o.root(), o.humanoid()
+        if waiting and os.clock() > busyUntil - 7 then waiting = false end -- Atlas stopped the pattern in the middle of waiting
         if not waiting or not root or not humanoid then circleAt, circleTo = nil, nil return end
         local goal = humanoid.WalkToPoint
         if circleTo and (goal - circleTo).Magnitude > 0.1 then circleAt, circleTo = nil, nil end -- Atlas picked a new spot
@@ -75590,6 +75682,49 @@ AtlasPathSetup = function(o)
         humanoid:MoveTo(circleTo)
     end
     AtlasPath.keepMoving = keepMoving
+
+    -- Last resort for alts: 5 seconds on the same few studs. Finds a real way back to its line around whatever is there.
+    local spotAt, spotSince, escapes, escapedAt = nil, 0, 0, -math.huge
+    local function escape(path)
+        escapes = os.clock() - escapedAt < 30 and escapes + 1 or 1
+        escapedAt = os.clock()
+        local root, humanoid = o.root(), o.humanoid()
+        if not root or not humanoid then return end
+        doing, detour.till = "stuck, finding a way out", 0
+        -- Try the far points of the line first, then the middle of the field
+        local goals = { path.center }
+        for _, p in ipairs(path.points) do table.insert(goals, p) end
+        local goal = goals[escapes % #goals + 1]
+        if (goal - root.Position).Magnitude < 15 then goal = goals[(escapes + 1) % #goals + 1] end
+        local steps
+        pcall(function()
+            local way = game:GetService("PathfindingService"):CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+            way:ComputeAsync(root.Position, Vector3.new(goal.X, root.Position.Y, goal.Z))
+            if way.Status == Enum.PathStatus.Success then steps = way:GetWaypoints() end
+        end)
+        local from, started = root.Position, os.clock()
+        if not steps or #steps < 2 then -- no route: try a different direction each time
+            local a = escapes * 2.4
+            steps = {
+                { Position = from + Vector3.new(math.cos(a) * 14, 0, math.sin(a) * 14) },
+                { Position = goal },
+            }
+        end
+        for i = 2 - (#steps == 2 and 1 or 0), #steps do
+            local step, legAt = steps[i], os.clock()
+            while os.clock() - legAt < 1 and os.clock() - started < 5 do
+                root, humanoid = o.root(), o.humanoid()
+                if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+                busyUntil = os.clock() + 8
+                if math.sqrt((step.Position.X - root.Position.X) ^ 2 + (step.Position.Z - root.Position.Z) ^ 2) < 3 then break end
+                humanoid:MoveTo(step.Position)
+                -- The only jump there is: when it's stuck and the way out has a ledge
+                if step.Action ~= nil and step.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+                RunService.Heartbeat:Wait()
+            end
+            if (root.Position - from).Magnitude > 25 then break end
+        end
+    end
 
     -- Does one leg of the path. Returns true if a pattern is on for this field.
     AtlasPath.step = function(context)
@@ -75613,7 +75748,7 @@ AtlasPathSetup = function(o)
         local speed = math.max(humanoid.WalkSpeed, 8)
         local giveUp = flat(walk.resume or target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
         local began, walked, nextLook, nextMove = os.clock(), 0, 0, 0
-        if os.clock() - walk.last > 1 then gain.index = nil end -- Atlas was doing something else
+        if os.clock() - walk.last > 1 then gain.index, spotAt = nil, nil end -- Atlas was doing something else
         local stuckAt, stuckTime = root.Position, os.clock()
         if walk.stuckAt and os.clock() - walk.last < 1 then stuckAt, stuckTime = walk.stuckAt, walk.stuckTime end
 
@@ -75644,6 +75779,21 @@ AtlasPathSetup = function(o)
             root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then break end
             speed = math.max(humanoid.WalkSpeed, 8)
+            if path.straight then
+                if not spotAt or flat(spotAt) > 8 then
+                    spotAt, spotSince = root.Position, os.clock()
+                elseif os.clock() - spotSince > 5 then
+                    escape(path)
+                    root, humanoid = o.root(), o.humanoid()
+                    if not root or not humanoid then break end
+                    local _, index = pathDistance(path, root.Position.X, root.Position.Z)
+                    walk.index, walk.resume, spotAt = index, nil, nil
+                    target, walked, nextMove = pointAt(path, index), 0, 0
+                    giveUp = flat(target) / speed * 2 + 4
+                    gain.index, gain.quiet, pending = nil, os.clock() + 2, nil
+                    stuckAt, stuckTime = root.Position, os.clock()
+                end
+            end
             -- After a pickup, go back to the exact spot it left first, then carry on in order
             if walk.resume and (flat(walk.resume) < 2.2 or walked > giveUp) then
                 walk.resume, walked, nextMove = nil, 0, 0
@@ -75726,6 +75876,10 @@ AtlasPathSetup = function(o)
             local duped = not combo and findDuped(path, root)
             local quiet = path.straight and now < gain.quiet
             if quiet then frog, prize, combo, duped = nil, nil, false, nil end
+            local petal = findPetal(path, root)
+            doing = petal and "petal" or frog and "frog token" or duped and "duped token" or prize and "priority token"
+                or bubble and "bubble" or ball and "puppy ball" or combo and "combo coconut" or quiet and "just walking"
+                or path.side and "farming its side" or "walking to point " .. walk.index
             if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
             if prize and nextFalling(root, speed) then
                 prize, bubble, nextLook = nil, nil, 0
@@ -75733,8 +75887,10 @@ AtlasPathSetup = function(o)
                 prize = nil
                 if owed and not bubble and not ball then nextLook, noPickupUntil = 0, 0 end
             end
-            if frog or duped or prize or bubble or ball then
-                if frog then
+            if petal or frog or duped or prize or bubble or ball then
+                if petal then
+                    grabPetals(path)
+                elseif frog then
                     grabFrog(path)
                 elseif duped then
                     grabDuped(path, duped, around)
@@ -75754,9 +75910,10 @@ AtlasPathSetup = function(o)
                 local key, spot, land
                 if not combo then key, spot, land = nextFalling(root, speed) end
                 if key then
+                    doing = "star shower or coconut"
                     while os.clock() < land + 0.1 do
                         root, humanoid = o.root(), o.humanoid()
-                        if not root or not humanoid or humanoid.Health <= 0 or findBall(path, root) then break end
+                        if not root or not humanoid or humanoid.Health <= 0 or findBall(path, root) or findPetal(path, root) then break end
                         busyUntil = os.clock() + 8
                         local aim = spot
                         if flat(spot) < 2.5 then aim = around(spot, root.Position) end -- there already: circle instead of standing
@@ -75798,9 +75955,9 @@ AtlasPathSetup = function(o)
                         if path.straight and os.clock() - now > 6 then -- waited long enough for this one
                             blockedNow, comboBlind = true, os.clock() + 3
                         end
-                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or findBubble(path, at) or findFrog(path, at) or (not combo and nextFalling(at, speed)) then
+                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findPetal(path, at) or findBall(path, at) or findBubble(path, at) or findFrog(path, at) or (not combo and nextFalling(at, speed)) then
                             if not done then task.cancel(thread) end
-                            if not path.face and not blockedNow then noDigitalUntil = os.clock() + 4 end
+                            if not path.face and not blockedNow and not findPetal(path, at or root) then noDigitalUntil = os.clock() + 4 end
                             nextLook = 0
                             break
                         end
@@ -75840,6 +75997,41 @@ AtlasPathSetup = function(o)
         return true
     end
 
+    -- Small line of text on screen: which build this is and what the pattern is doing
+    local BUILD = "12/29-C"
+    local statusGui, statusNext = nil, 0
+    AtlasPath.showStatus = function()
+        if os.clock() < statusNext then return end
+        statusNext = os.clock() + 0.2
+        local path = settings().status ~= false and current() or nil
+        if not path then
+            if statusGui then statusGui:Destroy() statusGui = nil end
+            return
+        end
+        if not statusGui or not statusGui.Parent then
+            local parent
+            pcall(function() parent = gethui and gethui() end)
+            parent = parent or game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+            local old = parent:FindFirstChild("AtlasPathStatus")
+            if old then old:Destroy() end
+            statusGui = Instance.new("ScreenGui")
+            statusGui.Name, statusGui.ResetOnSpawn, statusGui.DisplayOrder = "AtlasPathStatus", false, 9000
+            local label = Instance.new("TextLabel")
+            label.Name = "Text"
+            label.Position, label.Size = UDim2.new(0, 6, 0.42, 0), UDim2.new(0, 230, 0, 34)
+            label.BackgroundColor3, label.BackgroundTransparency = Color3.fromRGB(0, 0, 0), 0.4
+            label.TextColor3, label.TextSize = Color3.new(1, 1, 1), 13
+            label.TextXAlignment, label.TextWrapped = Enum.TextXAlignment.Left, true
+            label.Active = false
+            label.Parent = statusGui
+            statusGui.Parent = parent
+        end
+        -- The pattern keeps busyUntil 8 seconds ahead while it's in control
+        local mine = busyUntil - os.clock() > 6
+        statusGui["Text"].Text = " Pattern " .. BUILD .. "  (unstuck " .. escapes .. ")\n "
+            .. (mine and doing or "Atlas is doing something else")
+    end
+
     env.AtlasPathRun = (env.AtlasPathRun or 0) + 1
     local runId = env.AtlasPathRun
     AtlasPath.face, AtlasPath.current = updateFacing, current
@@ -75850,10 +76042,12 @@ AtlasPathSetup = function(o)
             pcall(updateFacing)
             pcall(keepMoving)
             pcall(draw)
+            pcall(AtlasPath.showStatus)
             RunService.Heartbeat:Wait()
         end
         pcall(stopFacing)
         if drawn then drawn:Destroy() end
+        if statusGui then statusGui:Destroy() end
     end)
     AtlasPath.step = AtlasNoJump(o.humanoid, AtlasPath.step)
 end
@@ -75875,6 +76069,7 @@ AtlasPathMenu = function(folder, configCell)
         "All Tokens", "Priority Tokens", "Star Showers", "Coconuts", "Combo Coconuts",
         "Digital Tokens", "Precise", "Fuzz Bombs", "Petals",
     }, nil, nil, "pathpatterns", "collect", { Multiple = true })
+    folder.AddSwitch("Go For Every Petal", nil, "pathpatterns", "petalsfirst")
     folder.AddSwitch("Skip Honey Tokens", nil, "pathpatterns", "nohoney")
     folder.AddSlider("Max Studs Off Path", nil, 3, 60, "pathpatterns", "leash")
     folder.AddSlider("Token Reach (studs)", nil, 5, 60, "pathpatterns", "reach")
@@ -75892,6 +76087,7 @@ AtlasPathMenu = function(folder, configCell)
     folder.AddSlider("Stay This Close To Balloons (studs)", nil, 4, 25, "pathpatterns", "popreach")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
+    folder.AddSwitch("Show Status Text", nil, "pathpatterns", "status")
 end
 -- ===== End My Patterns =====
 
@@ -78020,7 +78216,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, nohoney = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, nohoney = true, petalsfirst = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
