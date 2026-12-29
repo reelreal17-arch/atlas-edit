@@ -13,6 +13,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen
 - Puffshrooms: choose when Maintain 100x starts refreshing, and new ones are no longer skipped before their timer loads
+- Convert By Field Boost: pick the balloon convert time for 1x to 4x boosts in Bamboo, Pine Tree and Blue Flower
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
 
 `main.lua` is an unpacked copy of an older Atlas build. It does not get official Atlas updates.

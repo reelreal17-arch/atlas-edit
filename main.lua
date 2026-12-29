@@ -9352,7 +9352,7 @@ Crypto_Converting_hive_balloon_1838 = function(__up)
                     else
                         r4 = 0
                     end
-                    if r4 <= __up[1][1].convert.convertHiveBalloonAt then
+                    if r4 <= AtlasConvertAt(__up[1][1], r4) then
                         r4 = __up[4][1].log
                         r4("Converting hive balloon")
                     elseif __up[1][1].convert.convert6xBubbleBloat then
@@ -22504,7 +22504,7 @@ Crypto_Honey_Mask_3294 = function(__up)
                         else
                             r4 = 0
                         end
-                        if r4 <= __up[2][1].convert.convertHiveBalloonAt then
+                        if r4 <= AtlasConvertAt(__up[2][1], r4) then
                             if __up[2][1].convert.resetWhenConverting then
                                 r2 = bit32.bxor(r2, 1289784405)
                                 r5 = __up[13][1].SpawnPos.Value.Position
@@ -75192,6 +75192,86 @@ AtlasPathMenu = function(folder, configCell)
 end
 -- ===== End My Patterns =====
 
+-- ===== Added: Convert By Field Boost =====
+-- Lets you pick "Convert Balloon At" for each boost amount in Bamboo, Pine Tree and Blue Flower.
+-- No boost, any other field, or switched off = Atlas's normal "Convert Balloon At".
+AtlasConvert = { fields = {
+    { "Bamboo Field", "bamboo", "Bamboo" },
+    { "Pine Tree Forest", "pine", "Pine Tree" },
+    { "Blue Flower Field", "blue", "Blue Flower" },
+}, latch = nil, latchUntil = 0, buffs = nil, field = nil }
+
+-- Returns the chosen minutes, the field's short name and its boost amount, or nil to use the normal setting
+AtlasConvert.pick = function(config)
+    local cfg = config.convertfield
+    if not cfg or not cfg.enabled or not AtlasConvert.buffs then return nil end
+    local name = AtlasConvert.field[1]
+    for _, info in ipairs(AtlasConvert.fields) do
+        if info[1] == name then
+            local fields = AtlasConvert.buffs[1].Fields
+            local tile = fields and fields[name]
+            if not tile then return nil, info[3], 0 end
+            local amount = math.clamp(math.floor(tonumber(tostring(tile.Text.Text):match("%d+")) or 1), 1, 4)
+            return cfg[info[2] .. amount], info[3], amount
+        end
+    end
+    return nil
+end
+
+-- Used by Atlas's two balloon checks. "left" is the minutes left on Balloon Blessing.
+AtlasConvertAt = function(config, left)
+    local at = config.convert.convertHiveBalloonAt
+    local ok, chosen = pcall(AtlasConvert.pick, config)
+    if ok and chosen then at = chosen end
+    -- Once it decides to go, keep that time for 2 minutes so a boost ending on the way doesn't cancel it
+    local now = os.clock()
+    if AtlasConvert.latch and now < AtlasConvert.latchUntil then
+        at = math.max(at, AtlasConvert.latch)
+    elseif left <= at then
+        AtlasConvert.latch, AtlasConvert.latchUntil = at, now + 120
+    end
+    return at
+end
+
+AtlasConvertMenu = function(folder, configCell, buffsCell, fieldCell)
+    AtlasConvert.buffs, AtlasConvert.field = buffsCell, fieldCell
+    folder.AddSwitch("Use Field Boost Convert Times", nil, "convertfield", "enabled")
+    local label = folder.AddLabel("Field boost times: off")
+    label.TextWrapped = false
+    label.TextTruncate = Enum.TextTruncate.AtEnd
+    for _, info in ipairs(AtlasConvert.fields) do
+        for amount = 1, 4 do
+            folder.AddSlider(info[3] .. " " .. amount .. "x (blessing minutes)", nil, 5, 59, "convertfield", info[2] .. amount)
+        end
+    end
+    local env = (getgenv and getgenv()) or _G
+    env.AtlasConvertRun = (env.AtlasConvertRun or 0) + 1
+    local runId = env.AtlasConvertRun
+    task.spawn(function()
+        task.wait(5)
+        local atlasGui = _G.atlas
+        while env.AtlasConvertRun == runId and _G.atlas == atlasGui do
+            pcall(function()
+                local config = configCell[1]
+                if not config.convertfield.enabled then
+                    label.Text = "Field boost times: off"
+                elseif not config.convert.convertHiveBalloon then
+                    label.Text = "Turn on Convert Hive Balloon first"
+                else
+                    local at, name, amount = AtlasConvert.pick(config)
+                    if at then
+                        label.Text = string.format("%s %dx: converts at %d", name, amount, at)
+                    else
+                        label.Text = string.format("No boost: converts at %d", config.convert.convertHiveBalloonAt)
+                    end
+                end
+            end)
+            task.wait(1)
+        end
+    end)
+end
+-- ===== End Convert By Field Boost =====
+
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
     local _for_idx, _for_lim, _for_step = {}, {}, {}
@@ -75649,6 +75729,12 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
+        _C[221][1].convertfield = {
+            enabled = false,
+            bamboo1 = 55, bamboo2 = 57, bamboo3 = 57, bamboo4 = 57,
+            pine1 = 55, pine2 = 57, pine3 = 57, pine4 = 57,
+            blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
+        }
         _C[221][1].pathpatterns = {
             collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
@@ -138768,6 +138854,7 @@ AtlasBSS_Main = function(...)
                     _R[27] = _C[7][1]("Boosters")
                     AtlasAutoGlitter(_C[23][1].AddFolder("Auto Glitter"), _C[221], _C[235], _C[222])
                     AtlasPathMenu(_R[263].farming.AddFolder("My Patterns"), _C[221])
+                    AtlasConvertMenu(_R[263].farming.AddFolder("Convert By Field Boost"), _C[221], _C[319], _C[266])
                     _C[7][1] = _C[23][1].AddFolder
                     _R[28] = _C[7][1]("Dispensers")
                     _C[7][1] = _C[23][1].AddFolder
