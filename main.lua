@@ -74460,6 +74460,35 @@ AtlasPathFields = {
 
 AtlasPath = { step = nil }
 
+-- Something is in the way: walk around it, first one side, then the other side and further. No jumping in a field.
+local detour = { till = 0, spot = nil, side = 1, tries = 0, last = 0 }
+AtlasSidestep = function(humanoid, from, to)
+    local now = os.clock()
+    if now < detour.till then return end
+    detour.tries = now - detour.last < 2.5 and detour.tries + 1 or 1
+    detour.last, detour.side = now, -detour.side
+    local dx, dz = to.X - from.X, to.Z - from.Z
+    local length = math.max(math.sqrt(dx * dx + dz * dz), 0.01)
+    local far = 4 + math.min(detour.tries, 4) * 2
+    detour.spot = Vector3.new(from.X - dz / length * detour.side * far, from.Y, from.Z + dx / length * detour.side * far)
+    detour.till = now + far / math.max(humanoid.WalkSpeed or 16, 8) + 0.05
+    humanoid:MoveTo(detour.spot)
+end
+AtlasWalk = function(humanoid, spot) -- walk there, unless it's walking around something right now
+    humanoid:MoveTo(os.clock() < detour.till and detour.spot or spot)
+end
+-- Phones also jump by themselves when they bump into something: off while farming, back on afterwards
+AtlasNoJump = function(humanoidOf, step)
+    return function(...)
+        local humanoid = humanoidOf()
+        if humanoid and AtlasAutoJump == nil then AtlasAutoJump = humanoid.AutoJumpEnabled == true end
+        if humanoid and AtlasAutoJump then humanoid.AutoJumpEnabled = false end
+        local out = table.pack(pcall(step, ...))
+        if humanoid and AtlasAutoJump then humanoid.AutoJumpEnabled = true end
+        if not out[1] then error(out[2], 0) end
+        return table.unpack(out, 2, out.n)
+    end
+end
 AtlasPathSetup = function(o)
     -- o: config, state, shared, name, tokenIds (cells) and root, humanoid, makeCollector (functions)
     local RunService = game:GetService("RunService")
@@ -75326,7 +75355,7 @@ AtlasPathSetup = function(o)
             local spot = spotOf(token)
             if not spot then walkedOver[token] = true return false end
             busyUntil = os.clock() + 8
-            humanoid:MoveTo(Vector3.new(spot.X, root.Position.Y, spot.Z))
+            AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
             local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
             if away < 3 then near = near or os.clock() end
             if away < 1.2 or (near and os.clock() - near > 0.35) then
@@ -75338,7 +75367,7 @@ AtlasPathSetup = function(o)
                 table.insert(blocked, { x = spot.X, z = spot.Z, till = os.clock() + 20 })
                 nextPick = 0
             elseif os.clock() - movedAt > 0.4 then
-                humanoid.Jump = true
+                AtlasSidestep(humanoid, root.Position, spot)
             end
             RunService.Heartbeat:Wait()
         end
@@ -75376,14 +75405,14 @@ AtlasPathSetup = function(o)
             local token = findFrog(path, root)
             if not token then return end
             busyUntil = os.clock() + 8
-            humanoid:MoveTo(Vector3.new(token.Position.X, root.Position.Y, token.Position.Z))
+            AtlasWalk(humanoid, Vector3.new(token.Position.X, root.Position.Y, token.Position.Z))
             if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
                 movedFrom, movedAt = root.Position, os.clock()
             elseif os.clock() - movedAt > 1 then -- can't get to it
                 table.insert(blocked, { x = token.Position.X, z = token.Position.Z, till = os.clock() + 20 })
                 return
             elseif os.clock() - movedAt > 0.4 then
-                humanoid.Jump = true
+                AtlasSidestep(humanoid, root.Position, token.Position)
             end
             RunService.Heartbeat:Wait()
         end
@@ -75527,10 +75556,10 @@ AtlasPathSetup = function(o)
                         end
                     end
                 end
-                humanoid:MoveTo(Vector3.new(aim.X, root.Position.Y, aim.Z))
+                AtlasWalk(humanoid, Vector3.new(aim.X, root.Position.Y, aim.Z))
                 nextMove = os.clock() + (path.face and 0.25 or 0.1)
             end
-            -- Pushing against a wall or a bamboo stalk: jump, then skip to the next point
+            -- Pushing against a wall or a bamboo stalk: step to the side, then skip to the next point
             if flat(stuckAt) > 2 then
                 stuckAt, stuckTime = root.Position, os.clock()
             elseif os.clock() - stuckTime > 0.9 then
@@ -75541,7 +75570,8 @@ AtlasPathSetup = function(o)
                 giveUp = flat(target) / speed + 1.5
                 stuckTime = os.clock()
             elseif os.clock() - stuckTime > 0.4 then
-                humanoid.Jump = true
+                AtlasSidestep(humanoid, root.Position, walk.resume or target)
+                nextMove = os.clock() + 0.1
             end
             -- Every few seconds let Atlas check converting, quests and so on. It's already walking to the next point.
             if os.clock() - began > 4 then break end
@@ -75582,7 +75612,7 @@ AtlasPathSetup = function(o)
                         busyUntil = os.clock() + 8
                         local aim = spot
                         if flat(spot) < 2.5 then aim = around(spot, root.Position) end -- there already: circle instead of standing
-                        humanoid:MoveTo(Vector3.new(aim.X, root.Position.Y, aim.Z))
+                        AtlasWalk(humanoid, Vector3.new(aim.X, root.Position.Y, aim.Z))
                         RunService.Heartbeat:Wait()
                     end
                     finished[key] = true
@@ -75672,6 +75702,7 @@ AtlasPathSetup = function(o)
         pcall(stopFacing)
         if drawn then drawn:Destroy() end
     end)
+    AtlasPath.step = AtlasNoJump(o.humanoid, AtlasPath.step)
 end
 
 AtlasPathMenu = function(folder, configCell)
@@ -76872,19 +76903,21 @@ AtlasRedSetup = function(o)
                 if not lighting then goal = stepOff(goal, root, b) end
                 local over = onTarget and 3 or 0 -- the purple target can sit right on the edge
                 local hx, hz = zone.Size.X / 2 + over, zone.Size.Z / 2 + over
-                humanoid:MoveTo(Vector3.new(math.clamp(goal.X, zone.Position.X - hx, zone.Position.X + hx), root.Position.Y,
+                AtlasWalk(humanoid, Vector3.new(math.clamp(goal.X, zone.Position.X - hx, zone.Position.X + hx), root.Position.Y,
                     math.clamp(goal.Z, zone.Position.Z - hz, zone.Position.Z + hz)))
             end
-            if not stuckAt or flat(stuckAt, root.Position) > 1.5 or circle then
+            -- Standing where it wants to be isn't being stuck. Really stuck: walk around it, no jumping.
+            if not stuckAt or not goal or circle or flat(stuckAt, root.Position) > 1.5 or flat(goal, root.Position) < 2 then
                 stuckAt, stuckTime = root.Position, os.clock()
             elseif os.clock() - stuckTime > 0.5 then
-                humanoid.Jump = true
+                AtlasSidestep(humanoid, root.Position, goal)
                 bestSpot = nil
             end
             RunService.Heartbeat:Wait()
         end
         return true
     end
+    AtlasRed.step = AtlasNoJump(o.humanoid, AtlasRed.step)
 end
 
 AtlasRedMenu = function(folder, configCell)
