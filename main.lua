@@ -75782,9 +75782,10 @@ AtlasRedSetup = function(o)
                 if d.D then
                     AtlasRed.sawDark = now -- only the Dark Scythe does this
                 else -- an X-Flame is 29 flames at once
-                    if now - burst.at > 0.4 then burst.at, burst.n = now, 0 end
-                    burst.n = burst.n + 1
+                    if now - burst.at > 0.4 then burst.at, burst.n, burst.x, burst.z = now, 0, 0, 0 end
+                    burst.n, burst.x, burst.z = burst.n + 1, burst.x + d.P.X, burst.z + d.P.Z
                     if burst.n == 15 then AtlasRed.xAt, AtlasRed.xLasts = now, lasts end
+                    if burst.n >= 15 then AtlasRed.xSpot = Vector3.new(burst.x / burst.n, d.P.Y, burst.z / burst.n) end
                 end
             end
         elseif name == "PluckedPetal" then
@@ -75853,6 +75854,10 @@ AtlasRedSetup = function(o)
                 if (d.Action == "Update" or d.Action == "Add") and d.Values then
                     count[key] = tonumber(d.Values[1])
                 elseif d.Action == "Use" or d.Action == "Remove" then
+                    if key == "xflame" and (count.xflame or 0) >= 20 and os.clock() - (AtlasRed.xAt or -99) > 3 then -- it appears where you stand
+                        local root = o.root()
+                        if root then AtlasRed.xAt, AtlasRed.xSpot = os.clock(), root.Position end
+                    end
                     count[key] = nil
                 end
             end
@@ -76093,6 +76098,20 @@ AtlasRedSetup = function(o)
         end
         return best or 0
     end
+    -- The middle of the X-Flame while enough of it still burns
+    local function xMiddle()
+        local at, spot = AtlasRed.xAt, AtlasRed.xSpot
+        if not at or not spot or os.clock() - at > 25 then return nil end
+        if os.clock() - at < 1 then return spot end
+        local n = 0
+        for f in pairs(flames) do if flat(f, spot) <= 20 then n = n + 1 end end
+        return n >= 6 and spot or nil
+    end
+    -- For the first seconds of an X-Flame in a star nothing far away from it is worth going for
+    local function nearX(spot, b, reach)
+        local x = b.star and os.clock() - (AtlasRed.xAt or -99) < 8 and xMiddle()
+        return not x or flat(spot, x) <= reach
+    end
     -- mode "ready": star and X-Flame are about to go off, so wait near the middle where the X covers the most
     local bestSpot, bestAt, grid = nil, 0, {} -- worked out 5 times a second
     local function pickSpot(root, b, mode)
@@ -76113,6 +76132,7 @@ AtlasRedSetup = function(o)
             end)
         end
         local shades = shade(b)
+        local burning = xMiddle()
         -- Marks decide, flames only choose between spots in marks. Flames stop mattering once the star is full size.
         local flameWorth = b.grown and 0.3 or b.star and 2.4 or b.heat < 0.5 and 1.5 or 0.5
         local halfX, halfZ = zone.Size.X / 2 - 4, zone.Size.Z / 2 - 4
@@ -76126,6 +76146,7 @@ AtlasRedSetup = function(o)
                     local d = (f.X - x) ^ 2 + (f.Z - z) ^ 2
                     if d <= FLAME_REACH ^ 2 then near, spread = near + 1, spread + d end
                 end
+                if near < 4 then near, spread = 0, 0 end -- one or two flames that just appeared aren't worth moving for
                 -- the more flames in reach the better, and the middle of them beats the edge
                 local score = worth + math.min(near, 12) / 12 * flameWorth
                 if near > 0 then score = score + (1 - spread / near / FLAME_REACH ^ 2) * math.min(near, 6) / 6 * flameWorth * 0.8 end
@@ -76138,6 +76159,12 @@ AtlasRedSetup = function(o)
                 end
                 local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
                 score = score - ((mode == "ready" or b.star) and math.max(0, out - 5) * (#list >= 8 and 0.01 or 0.08) or out * 0.008) -- a star is built from the middle, where the whole X fits
+                if b.star and burning then -- the X-Flame is what grows the star: stay on its middle, in the best marks there
+                    local off = math.sqrt((x - burning.X) ^ 2 + (z - burning.Z) ^ 2)
+                    score = score - math.max(0, off - 3) * 0.12 - (off > 10 and 100 or 0)
+                elseif b.star then -- no X: near the middle of the field
+                    score = score - math.max(0, out - 12) * 1
+                end
                 local cell = { spot = Vector3.new(x, root.Position.Y, z), score = score, near = near, covered = covered > 0 or not next(marks) }
                 table.insert(grid, cell)
                 local pull = score - flat(cell.spot, root.Position) * 0.015
@@ -76214,7 +76241,7 @@ AtlasRedSetup = function(o)
                 if not inside then return end
             end
             if anyMark and not big and home then
-                if flat(spot, home) > (roam or b.star and 9 or value >= 3 and 24 or 10) then return end
+                if flat(spot, home) > (roam or b.star and 16 or value >= 3 and 24 or 10) then return end
                 local _, midway = markWorth((spot.X + root.Position.X) / 2, (spot.Z + root.Position.Z) / 2)
                 if midway == 0 then value = value * (b.star and 0.35 or 0.5) end -- the walk there would be outside the marks
             end
@@ -76225,7 +76252,7 @@ AtlasRedSetup = function(o)
         local wanted = o.tokenIds and o.tokenIds[1] and o.tokenIds[1].autofarm
         for token, value in pairs(o.state[1].tokenlink or {}) do -- Token Link picks up every token on the field
             local spot = spotOf(token, value)
-            if spot and not hold and plan ~= "wait" and (b.star or fromPrecise(spot) <= 20) then consider(token, spot, b.star and 35 or 14, 0, 3.5, true) end
+            if spot and not hold and plan ~= "wait" and (b.star and nearX(spot, b, 30) or not b.star and fromPrecise(spot) <= 20) then consider(token, spot, b.star and 35 or 14, 0, 3.5, true) end
         end
         for token in pairs(o.state[1].tokens or {}) do
             local id = tokenId(token)
@@ -76261,8 +76288,13 @@ AtlasRedSetup = function(o)
                 end
                 if id == PRECISE then value = 40 end -- makes the targets, and so the Precise Marks: worth leaving for from anywhere
                 if id == FOCUS and value > 0 and not lastFocus and (b.focus or 0) < 10 then value = math.max(value, 6) end
-                if b.star and value < 3 then value = 0 end -- in a star, small tokens aren't worth moving for
-                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or rush, step, roam) end -- otherwise it stays in the marks
+                local close = false
+                if b.star and value > 0 then -- in a star it only stands still when there's nothing to grab nearby
+                    value = math.max(value, 3)
+                    close = home ~= nil and flat(token.Position, home) <= 20 and nearX(token.Position, b, 17)
+                    if not nearX(token.Position, b, id == PRECISE and 26 or 17) then value = 0 end
+                end
+                if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE and fromPrecise(token.Position) <= 10 or id == PRECISE or plan == "go" and BOOST[id] or rush or close, step, roam) end -- otherwise it stays in the marks
             end
         end
         for bucket, info in pairs(EXTRAS) do
@@ -76438,6 +76470,9 @@ AtlasRedSetup = function(o)
         local only = markTarget and purpleOnly(g, markTarget)
         if markTarget then markTarget.stand = only end
         local canMark = only and not otherTouched and walkTime(from, { only }, speed) < (markTarget.ends or g.ends) - now - 0.3
+        for _, t in ipairs(g.list) do -- too far from a burning X-Flame
+            if not nearX(t.spot, b, 20) then canFull = false if t.mark then canMark = false end end
+        end
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         local cashAt = settings().cashat
         local lineUp = b.morph or b.inspire > 0
@@ -76792,7 +76827,7 @@ AtlasRedSetup = function(o)
                 local best, bestDistance
                 for token in pairs(o.state[1].tokens or {}) do
                     local id = tokenId(token)
-                    if id == PRECISE then
+                    if id == PRECISE and nearX(token.Position, b, 26) then
                         local d = flat(token.Position, root.Position)
                         if math.abs(token.Position.X - zone.Position.X) <= zone.Size.X / 2 and math.abs(token.Position.Z - zone.Position.Z) <= zone.Size.Z / 2
                             and not (skipped[token] and os.clock() < skipped[token]) and (not bestDistance or d < bestDistance) then
@@ -76811,7 +76846,7 @@ AtlasRedSetup = function(o)
                 local limit = tonumber(atlas("comboamount")) or 0
                 if limit == 0 or limit >= 100 or (b.combo or 0) < limit then
                     local spot = pickCoconut("combococonuts", root, speed, b, true)
-                    if spot then
+                    if spot and nearX(spot, b, 20) then
                         if flat(spot, root.Position) < 3 then circle = spot else aim = spot end
                         doing = "Combo coconut"
                     end
