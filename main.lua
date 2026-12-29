@@ -9352,7 +9352,7 @@ Crypto_Converting_hive_balloon_1838 = function(__up)
                     else
                         r4 = 0
                     end
-                    if r4 <= __up[1][1].convert.convertHiveBalloonAt then
+                    if r4 <= AtlasConvertAt(__up[1][1], r4) then
                         r4 = __up[4][1].log
                         r4("Converting hive balloon")
                     elseif __up[1][1].convert.convert6xBubbleBloat then
@@ -22504,7 +22504,7 @@ Crypto_Honey_Mask_3294 = function(__up)
                         else
                             r4 = 0
                         end
-                        if r4 <= __up[2][1].convert.convertHiveBalloonAt then
+                        if r4 <= AtlasConvertAt(__up[2][1], r4) then
                             if __up[2][1].convert.resetWhenConverting then
                                 r2 = bit32.bxor(r2, 1289784405)
                                 r5 = __up[13][1].SpawnPos.Value.Position
@@ -74277,6 +74277,193 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
 end
 -- ===== End Auto Glitter =====
 
+-- ===== Added: Convert By Boost =====
+-- Picks "Convert Balloon At" from the boost on the field you're farming.
+-- Can also test times and keep whichever makes the most honey per minute.
+AtlasConvertState = { latch = nil, latchUntil = 0, get = nil }
+
+-- Used by Atlas's two balloon checks. "left" is the minutes left on Balloon Blessing.
+AtlasConvertAt = function(config, left)
+    local state = AtlasConvertState
+    local at = config.convert.convertHiveBalloonAt
+    if config.convertboost and config.convertboost.enabled and state.get then
+        local ok, value = pcall(state.get)
+        if ok and value then at = value end
+    end
+    -- Once a trip starts, keep that time for 2 minutes so a boost ending on the way doesn't cancel it
+    local now = os.clock()
+    if state.latch and now < state.latchUntil then
+        at = math.max(at, state.latch)
+    elseif left <= at then
+        state.latch, state.latchUntil = at, now + 120
+    end
+    return at
+end
+
+AtlasConvertByBoost = function(folder, configCell, buffsCell, fieldNameCell)
+    local TEST_TIMES = { 45, 48, 51, 54, 57 }
+    local RUNS_NEEDED = 3
+    local KEYS = { [0] = "none", "x1", "x2", "x3", "x4" }
+
+    folder.AddSwitch("Convert Time By Boost", nil, "convertboost", "enabled")
+    folder.AddSlider("No Boost (blessing minutes)", nil, 5, 59, "convertboost", "none")
+    folder.AddSlider("1x Boost", nil, 5, 59, "convertboost", "x1")
+    folder.AddSlider("2x Boost", nil, 5, 59, "convertboost", "x2")
+    folder.AddSlider("3x Boost", nil, 5, 59, "convertboost", "x3")
+    folder.AddSlider("4x Boost", nil, 5, 59, "convertboost", "x4")
+    folder.AddSwitch("Auto Find Best Times", nil, "convertboost", "auto")
+    local label = folder.AddLabel("Convert By Boost: off")
+    local resultLabel = folder.AddLabel("Best so far: not tested")
+    for _, item in ipairs({ label, resultLabel }) do
+        item.TextWrapped = false
+        item.TextTruncate = Enum.TextTruncate.AtEnd
+    end
+
+    local player = game:GetService("Players").LocalPlayer
+    local http = game:GetService("HttpService")
+    local file = "atlasconverttimes-" .. player.Name .. ".json"
+    local results = {} -- results["3"]["51"] = { runs, honey, minutes }
+    pcall(function()
+        if isfile(file) then
+            local saved = http:JSONDecode(readfile(file))
+            if type(saved) == "table" then results = saved end
+        end
+    end)
+
+    local function boostNow()
+        local tile = fieldNameCell[1] and buffsCell[1].Fields[fieldNameCell[1]]
+        if not tile then return 0 end
+        local stacks = tonumber((string.gsub(tile.Text.Text, "x", ""))) or 1
+        return math.clamp(math.floor(stacks), 0, 4)
+    end
+
+    local function blessingLeft()
+        local tile = buffsCell[1].Balloon
+        return tile and tile.Percent.Size.Y.Scale * 60 or 0
+    end
+
+    local function entry(boost, at)
+        local forBoost = results[tostring(boost)]
+        return forBoost and forBoost[tostring(at)]
+    end
+
+    local function best(boost)
+        local bestAt, bestRate, finished = nil, -1, true
+        for _, at in ipairs(TEST_TIMES) do
+            local e = entry(boost, at)
+            if not e or e.runs < RUNS_NEEDED then finished = false end
+            if e and e.minutes > 0 and e.honey / e.minutes > bestRate then
+                bestAt, bestRate = at, e.honey / e.minutes
+            end
+        end
+        return bestAt, bestRate, finished
+    end
+
+    local picked = {} -- time being used for each boost during this blessing
+    local function chooseTest(boost)
+        local bestAt, _, finished = best(boost)
+        if finished then return bestAt end
+        local choice, fewest = nil, math.huge
+        for _, at in ipairs(TEST_TIMES) do
+            local e = entry(boost, at)
+            local runs = e and e.runs or 0
+            if runs < fewest then choice, fewest = at, runs end
+        end
+        return choice
+    end
+
+    local function timeFor(boost)
+        local config = configCell[1].convertboost
+        if config.auto then
+            picked[boost] = picked[boost] or chooseTest(boost)
+            return picked[boost]
+        end
+        return config[KEYS[boost]]
+    end
+    AtlasConvertState.get = function() return timeFor(boostNow()) end
+
+    local function short(n)
+        for _, unit in ipairs({ { 1e15, "Qd" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
+            if n >= unit[1] then return string.format("%.2f%s", n / unit[1], unit[2]) end
+        end
+        return tostring(math.floor(n))
+    end
+
+    -- One run = from one blessing refresh to the next, trip and converting included
+    local run
+    local function startRun(honey)
+        run = { start = os.clock(), honey = honey, last = honey, ticks = 0, boosts = {}, clean = true }
+        picked = {}
+    end
+
+    local function finishRun(honey)
+        if not run or not run.clean then return end
+        local minutes = (os.clock() - run.start) / 60
+        for boost, ticks in pairs(run.boosts) do
+            local at = picked[boost]
+            -- only count it if the boost stayed the same for nearly all of it
+            if at and ticks >= run.ticks * 0.8 and minutes >= 1 and minutes <= 40 then
+                local b, a = tostring(boost), tostring(at)
+                results[b] = results[b] or {}
+                local e = results[b][a] or { runs = 0, honey = 0, minutes = 0 }
+                e.runs, e.honey, e.minutes = e.runs + 1, e.honey + (honey - run.honey), e.minutes + minutes
+                results[b][a] = e
+                pcall(function() writefile(file, http:JSONEncode(results)) end)
+            end
+        end
+    end
+
+    folder.AddButton("Reset Test Results", function()
+        results, picked, run = {}, {}, nil
+        pcall(function() writefile(file, "{}") end)
+    end)
+
+    local env = (getgenv and getgenv()) or _G
+    env.AtlasConvertRun = (env.AtlasConvertRun or 0) + 1
+    local runId = env.AtlasConvertRun
+    task.spawn(function()
+        task.wait(5)
+        local atlasGui = _G.atlas
+        local lastLeft
+        while env.AtlasConvertRun == runId and _G.atlas == atlasGui do
+            local ok, err = pcall(function()
+                local config = configCell[1].convertboost
+                local boost, left = boostNow(), blessingLeft()
+                local testing = config.enabled and config.auto
+                if testing then
+                    local honey = player.CoreStats.Honey.Value
+                    if lastLeft and left > lastLeft + 0.5 then
+                        finishRun(honey)
+                        startRun(honey)
+                    end
+                    if run then
+                        if honey < run.last then run.clean = false end -- honey was spent, so don't count it
+                        run.last = honey
+                        run.ticks = run.ticks + 1
+                        run.boosts[boost] = (run.boosts[boost] or 0) + 1
+                    end
+                else
+                    run = nil
+                end
+                lastLeft = left
+
+                if not config.enabled then
+                    label.Text = "Convert By Boost: off"
+                else
+                    label.Text = string.format("%dx boost | converts at %d | blessing %d", boost, timeFor(boost), math.floor(left))
+                end
+                local bestAt, rate, finished = best(boost)
+                resultLabel.Text = bestAt
+                    and string.format("%dx %s: %d (%s/min)", boost, finished and "best" or "best so far", bestAt, short(rate))
+                    or (boost .. "x: not tested")
+            end)
+            if not ok then label.Text = "Error: " .. tostring(err) end
+            task.wait(1)
+        end
+    end)
+end
+-- ===== End Convert By Boost =====
+
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
     local _for_idx, _for_lim, _for_step = {}, {}, {}
@@ -74734,6 +74921,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
+        _C[221][1].convertboost = { enabled = false, auto = false, none = 46, x1 = 48, x2 = 50, x3 = 52, x4 = 55 }
         _C[7][1] = {
             convertHoney = true,
             convertHoneyAt = 100,
@@ -137835,6 +138023,7 @@ AtlasBSS_Main = function(...)
                     _C[8][1] = __imul32(_C[11][1], _C[8][1])
                     _R[27] = _C[7][1]("Boosters")
                     AtlasAutoGlitter(_C[23][1].AddFolder("Auto Glitter"), _C[221], _C[235], _C[222])
+                    AtlasConvertByBoost(_R[263].farming.AddFolder("Convert By Boost"), _C[221], _C[319], _C[266])
                     _C[7][1] = _C[23][1].AddFolder
                     _R[28] = _C[7][1]("Dispensers")
                     _C[7][1] = _C[23][1].AddFolder

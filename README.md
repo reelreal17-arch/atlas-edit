@@ -9,6 +9,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 ## Changes from Atlas (2026-12-28)
 
 - Added an Auto Glitter folder in the toys tab
+- Added a Convert By Boost folder in the farming tab: a balloon convert time for each boost level, and a mode that tests times and keeps the best
 - "Convert Balloon At" goes up to 59 instead of 55
 - Added a loader that shows each step on screen
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
