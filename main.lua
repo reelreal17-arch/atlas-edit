@@ -75469,13 +75469,13 @@ AtlasPathSetup = function(o)
     end
 
     -- Straight patterns: get back on the line and walk along it, instead of cutting diagonally to the next point
-    local function onLine(path, index, from)
+    local function onLine(path, index, from, ahead)
         local count = #path.points
         local a, b = path.points[(index - 2) % count + 1], path.points[index]
         local vx, vz = b.X - a.X, b.Z - a.Z
         local length = math.sqrt(vx * vx + vz * vz)
         if length < 1 then return b end
-        local along = math.clamp(((from.X - a.X) * vx + (from.Z - a.Z) * vz) / length + 14, 0, length)
+        local along = math.clamp(((from.X - a.X) * vx + (from.Z - a.Z) * vz) / length + ahead, 0, length)
         return Vector3.new(a.X + vx / length * along, b.Y, a.Z + vz / length * along)
     end
 
@@ -75563,6 +75563,8 @@ AtlasPathSetup = function(o)
     end
 
     local walk = { id = nil, index = 1, last = 0 }
+    -- Straight patterns: is it really getting closer to the end of its line? Side-stepping on the spot doesn't count.
+    local gain = { index = nil, best = math.huge, at = 0, pick = 0, quiet = 0, frame = 1 / 60 }
     local comboBlind = 0 -- until when a combo coconut Atlas doesn't want is ignored
     -- After 3 seconds of nothing but priority tokens, bubbles and the ball get 1 second and Atlas gets one look
     local restUntil, owed = 0, false
@@ -75611,12 +75613,14 @@ AtlasPathSetup = function(o)
         local speed = math.max(humanoid.WalkSpeed, 8)
         local giveUp = flat(walk.resume or target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
         local began, walked, nextLook, nextMove = os.clock(), 0, 0, 0
+        if os.clock() - walk.last > 1 then gain.index = nil end -- Atlas was doing something else
         local stuckAt, stuckTime = root.Position, os.clock()
         if walk.stuckAt and os.clock() - walk.last < 1 then stuckAt, stuckTime = walk.stuckAt, walk.stuckTime end
 
         -- Called after it left the path for something
         local function cameBack(leftAt)
             nextMove, walked, nextLook = 0, 0, 0
+            gain.pick = os.clock()
             if path.side then -- no exact path to go back to
                 walk.resume, giveUp = nil, flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
                 return
@@ -75647,7 +75651,27 @@ AtlasPathSetup = function(o)
             end
             returning = walk.resume ~= nil
             heading = not path.face and target or nil
-            if not walk.resume and (flat(target) < 2.2 or walked > giveUp) then
+            if path.straight then
+                local clock, left = os.clock(), flat(target)
+                if gain.index ~= walk.index then
+                    gain.index, gain.best, gain.at, gain.pick = walk.index, left, clock, 0
+                elseif left < gain.best - 2 then
+                    gain.best, gain.at = left, clock
+                elseif clock - math.max(gain.at, gain.pick) > 1.5 then
+                    -- Walking but not getting closer: a wall. Near the end counts as done, otherwise turn back.
+                    local count = #path.points
+                    walk.index = left < 25 and walk.index % count + 1 or (walk.index - 2) % count + 1
+                    target, walked, nextMove = pointAt(path, walk.index), 0, 0
+                    giveUp = flat(target) / speed * 2 + 4
+                    stuckAt, stuckTime = root.Position, clock
+                    gain.index, detour.till = nil, 0
+                elseif clock - gain.at > 5 then -- picking things up on one spot for too long: just walk for a bit
+                    gain.quiet, gain.at, gain.pick = clock + 2.5, clock, 0
+                end
+            end
+            -- On a slow phone it moves far between two checks, so "there" has to be wider
+            local there = path.straight and math.clamp(speed * gain.frame, 2.2, 10) or 2.2
+            if not walk.resume and (flat(target) < there or walked > giveUp) then
                 walk.index = nextPoint(path, walk.index, root.Position)
                 target, walked, nextMove = pointAt(path, walk.index), 0, 0
                 giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
@@ -75655,7 +75679,7 @@ AtlasPathSetup = function(o)
             if os.clock() >= nextMove then
                 local aim = walk.resume or target
                 if path.straight then
-                    aim = onLine(path, walk.index, root.Position)
+                    aim = onLine(path, walk.index, root.Position, math.max(14, speed * 0.35))
                 elseif not path.face and not walk.resume then
                     aim = dodge(path, root.Position, target)
                     if aim ~= target then -- going around something can carry it past the point
@@ -75700,6 +75724,8 @@ AtlasPathSetup = function(o)
             local prize = findToken(path, root, true)
             local combo = now >= comboBlind and comboReady(path) -- alts: combo coconuts go before everything but frogs
             local duped = not combo and findDuped(path, root)
+            local quiet = path.straight and now < gain.quiet
+            if quiet then frog, prize, combo, duped = nil, nil, false, nil end
             if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
             if prize and nextFalling(root, speed) then
                 prize, bubble, nextLook = nil, nil, 0
@@ -75723,7 +75749,7 @@ AtlasPathSetup = function(o)
                 if not root or not humanoid then break end
                 cameBack(leftAt)
                 stuckAt, stuckTime = root.Position, os.clock()
-            elseif now >= nextLook and now >= noPickupUntil then
+            elseif not quiet and now >= nextLook and now >= noPickupUntil then
                 nextLook, owed = now + 0.1, false
                 local key, spot, land
                 if not combo then key, spot, land = nextFalling(root, speed) end
@@ -75769,6 +75795,9 @@ AtlasPathSetup = function(o)
                                 table.insert(blocked, { x = goal.X, z = goal.Z, till = os.clock() + 20 })
                             end
                         end
+                        if path.straight and os.clock() - now > 6 then -- waited long enough for this one
+                            blockedNow, comboBlind = true, os.clock() + 3
+                        end
                         if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or findBubble(path, at) or findFrog(path, at) or (not combo and nextFalling(at, speed)) then
                             if not done then task.cancel(thread) end
                             if not path.face and not blockedNow then noDigitalUntil = os.clock() + 4 end
@@ -75800,7 +75829,8 @@ AtlasPathSetup = function(o)
                     end
                 end
             else
-                walked = walked + RunService.Heartbeat:Wait()
+                local frame = RunService.Heartbeat:Wait()
+                walked, gain.frame = walked + frame, frame
             end
         end
         returning, heading = false, nil
