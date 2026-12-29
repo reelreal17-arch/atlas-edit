@@ -75765,13 +75765,16 @@ AtlasRedSetup = function(o)
         elseif name == "LocalTargetPracticeBeam" then
             if d.Action == "Make" and d.Player == player then
                 local g = groups[d.FEID]
-                if not g or os.clock() > g.ends then
+                if not g or os.clock() > g.ends or #g.list >= 3 then
                     g = { made = os.clock(), ends = os.clock() + SHOT, list = {} }
                     groups[d.FEID] = g
                 end
                 local known = false -- the poll below may have seen it first
                 for _, other in pairs(groups) do for _, t in ipairs(other.list) do known = known or t.id == d.ID end end
-                if not known then table.insert(g.list, { id = d.ID, spot = d.Pos, mark = d.Mark and true or false, touched = false }) end
+                if not known then
+                    table.insert(g.list, { id = d.ID, spot = d.Pos, mark = d.Mark and true or false, touched = false, ends = os.clock() + SHOT })
+                    g.ends = os.clock() + SHOT
+                end
             elseif d.Action == "Touch" then
                 for _, g in pairs(groups) do
                     for _, t in ipairs(g.list) do
@@ -75842,9 +75845,11 @@ AtlasRedSetup = function(o)
                 if t.id == id then t.touched = t.touched or touched return end
             end
         end
-        local g = groups[key] or { made = os.clock(), ends = ends, list = {} }
+        local g = groups[key]
+        if not g or #g.list >= 3 then g = { made = os.clock(), ends = ends, list = {} } end
         groups[key] = g
-        table.insert(g.list, { id = id, spot = spot, mark = mark, touched = touched })
+        g.ends = math.max(g.ends, ends)
+        table.insert(g.list, { id = id, spot = spot, mark = mark, touched = touched, ends = ends })
     end
     local polledAt, marksAt, asked = 0, 0, {}
     AtlasRed.poll = function()
@@ -75967,6 +75972,13 @@ AtlasRedSetup = function(o)
         return ok and position or nil
     end
     local myName = player.Name
+    local function tokenId(token)
+        local ok, id = pcall(function()
+            if type(token) == "table" and token.Icon then return tostring(token.Icon):match("%d+") end
+            return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:match("%d+") or nil
+        end)
+        return ok and id or nil
+    end
     local function shade(b) -- clouds and your balloons, if Atlas is set to farm under them
         local list = {}
         if atlas("farmclouds") and not b.cloudy then
@@ -76166,8 +76178,8 @@ AtlasRedSetup = function(o)
             if spot and not hold and plan ~= "wait" and fromPrecise(spot) <= 20 then consider(token, spot, 14, 0, 3.5, true) end
         end
         for token in pairs(o.state[1].tokens or {}) do
-            local ok, id = pcall(function() return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:match("%d+") end)
-            if ok and id then
+            local id = tokenId(token)
+            if id then
                 local value = VALUE[id] or 1.5
                 if wanted and wanted[id] then value = math.max(value, 4) end -- on Atlas's priority list
                 if HONEY[id] and atlas("ignorehoneytokens") then value = 0 end
@@ -76338,20 +76350,25 @@ AtlasRedSetup = function(o)
     end
     -- "mark" = only the farthest, "full" = all three, "cash" = all three and stand on the last one for the shot, "leave" = none
     AtlasRed.decide = function(g, from, speed, b, bag, held)
-        local left = g.ends - os.clock() - 0.35
+        local now, first = os.clock(), math.huge
         local markTarget, otherTouched = nil, false
         for _, t in ipairs(g.list) do
+            if not t.touched then first = math.min(first, t.ends or g.ends) end
             if t.mark then markTarget = t elseif t.touched then otherTouched = true end
         end
         local _, need = fullRoute(g, from, speed)
-        local canFull = #g.list == 3 and need < left
-        local canMark = markTarget and not otherTouched and walkTime(from, { markTarget.spot }, speed) < left
+        local complete = #g.list >= 3 or now - g.made > 1.5
+        -- Ones that haven't appeared yet still count: it can start on the first ones already
+        local canFull = (#g.list == 3 or not complete) and need < (first == math.huge and g.ends or first) - now - 0.35
+        local canMark = markTarget and not otherTouched and walkTime(from, { markTarget.spot }, speed) < (markTarget.ends or g.ends) - now - 0.3
+        local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
         local cashAt = settings().cashat
         local lineUp = b.morph or b.inspire > 0
         local near = b.star or (count.star or 0) >= PREP
         local xflame = settings().xflame and count.xflame or nil
         -- The star is big: a line up with a fairly full bag is worth more than a new mark
         if canFull and b.big and bag >= cashAt and (held >= 3 or held >= 2 and lineUp and b.starAge >= 35) then return "cash" end
+        if waiting and held < 3 and not (b.precision >= 3 and b.precisionLeft < 8) then return "wait" end
         -- Never let Precision run out: refresh it while there's still time for one more set of targets after this one
         local gap = math.clamp((AtlasRed.targetGap or 8) * 1.4 + 2, 8, 25)
         if canFull and b.precision >= 3 and b.precisionLeft < gap then return bag >= cashAt and held >= 3 and "cash" or "full" end
@@ -76370,10 +76387,23 @@ AtlasRedSetup = function(o)
     -- other digital tokens on the field. Returns where to stand, or nil to wait or if there isn't one.
     AtlasRed.pickDigital = function(from, speed, b)
         local now, smiley, bear, others = os.clock(), nil, nil, 0
+        local held = AtlasRed.preciseMarks()
         for _, d in pairs(digital) do
+            -- the place under it that's in the most marks, Precise Marks count most
+            if d.kind == "smiley" then
+                d.stand, d.worth, d.precise = d.spot, markWorth(d.spot.X, d.spot.Z), false
+                for turn = 0, 7 do
+                    local x, z = d.spot.X + math.cos(turn * math.pi / 4) * 2, d.spot.Z + math.sin(turn * math.pi / 4) * 2
+                    local worth = markWorth(x, z)
+                    if worth > d.worth then d.stand, d.worth = Vector3.new(x, d.spot.Y, z), worth end
+                end
+                for _, m in pairs(marks) do
+                    if m.kind == "precise" and flat(m.spot, d.stand) <= m.radius then d.precise = true end
+                end
+            end
             local need = flat(d.spot, from) / speed + 1.3
             if d.ends - now > need then
-                if d.kind == "smiley" and (not smiley or flat(d.spot, from) < flat(smiley.spot, from)) then smiley = d
+                if d.kind == "smiley" and (not smiley or d.worth > smiley.worth) then smiley = d
                 elseif d.kind == "bear" and (not bear or flat(d.spot, from) < flat(bear.spot, from)) then bear = d end
             end
             if d.kind ~= "smiley" then others = others + 1 end
@@ -76392,13 +76422,16 @@ AtlasRedSetup = function(o)
                 AtlasRed.smileyWaiting = true
                 return bear -- morph first, then the Smiley
             end
-            if lastCall or b.starAge >= 40 or b.big and (lineUp or others >= 3 or b.starAge >= 25) then return smiley end
+            -- in a Precise Mark if there are any, in some mark at the very least, unless time runs out
+            local inMarks = smiley.precise or smiley.worth > 0 and (held == 0 or left < 6 or b.starAge >= 35)
+            if lastCall or b.starAge >= 41 or b.big and inMarks and (lineUp or others >= 3 or b.starAge >= 25) then return smiley end
             AtlasRed.smileyWaiting = true
             return nil
         end
         if lastCall then return smiley end
         AtlasRed.smileyWaiting = (count.star or 0) >= 15 -- a star is coming, save it
         if AtlasRed.smileyWaiting then return nil end
+        if smiley.worth == 0 and next(marks) then return nil end -- no marks there yet, one may still come up
         return smiley
     end
 
@@ -76435,7 +76468,7 @@ AtlasRedSetup = function(o)
     local function leftAlone()
         local list = {}
         for _, g in pairs(groups) do
-            if (g.plan == "mark" or g.plan == "leave") and os.clock() < g.ends then
+            if (g.plan == "mark" or g.plan == "leave" or g.plan == "wait") and os.clock() < g.ends then
                 for _, t in ipairs(g.list) do
                     if not t.touched and not (g.plan == "mark" and t.mark) then table.insert(list, t.spot) end
                 end
@@ -76545,16 +76578,24 @@ AtlasRedSetup = function(o)
             -- 1. Targets
             local group
             for _, g in pairs(groups) do
-                if os.clock() < g.ends and (#g.list >= 3 or os.clock() - g.made > 0.15) then
-                    if not g.plan then
+                if os.clock() < g.ends and #g.list > 0 then
+                    -- Look again every moment until there's something it can do: they don't all appear at once
+                    if not g.plan or g.plan == "leave" or g.plan == "wait" then
                         g.plan = settings().precise and AtlasRed.decide(g, root.Position, speed, b, bag, held) or "leave"
-                        AtlasRed.stats[g.plan] = AtlasRed.stats[g.plan] + 1
+                        if g.plan ~= "leave" and g.plan ~= "wait" and not g.counted then
+                            g.counted = true
+                            AtlasRed.stats[g.plan] = AtlasRed.stats[g.plan] + 1
+                        end
+                    end
+                    if not g.seen then
+                        g.seen = true
                         AtlasRed.stats.seen = AtlasRed.stats.seen + 1
                         if AtlasRed.lastSet and g.made - AtlasRed.lastSet > 0.5 then
                             AtlasRed.targetGap = (AtlasRed.targetGap or 8) * 0.7 + math.min(g.made - AtlasRed.lastSet, 30) * 0.3
                         end
                         AtlasRed.lastSet = g.made
-                    elseif g.plan == "mark" then
+                    end
+                    if g.plan == "mark" then
                         for _, t in ipairs(g.list) do
                             if not t.mark and t.touched then -- stepped on the wrong one, so get them all instead
                                 local _, need = fullRoute(g, root.Position, speed)
@@ -76562,10 +76603,16 @@ AtlasRedSetup = function(o)
                             end
                         end
                     end
-                    if g.plan ~= "leave" and (not group or g.ends < group.ends) then
-                        local open = false
-                        for _, t in ipairs(g.list) do if not t.touched and (g.plan ~= "mark" or t.mark) then open = true end end
-                        if open or g.plan == "cash" then group = g end
+                    if g.plan ~= "leave" and g.plan ~= "wait" and (not group or g.ends < group.ends) then
+                        local open, purple = false, nil
+                        for _, t in ipairs(g.list) do
+                            if t.mark then purple = t end
+                            if not t.touched and (g.plan ~= "mark" or t.mark) then open = true end
+                        end
+                        if #g.list < 3 and g.plan ~= "mark" and os.clock() - g.made < 1.5 then open = true end
+                        -- Standing on the purple one when it's shot also empties the bag, so with a full bag it stays there
+                        local stay = g.plan == "mark" and purple and purple.touched and os.clock() < (purple.ends or g.ends) and (bag >= settings().cashat)
+                        if open or stay or g.plan == "cash" then group = g end
                     end
                 end
             end
@@ -76574,8 +76621,9 @@ AtlasRedSetup = function(o)
             local pick = settings().smileys and AtlasRed.pickDigital(root.Position, speed, b) or nil
             -- (targets are only there for a moment, a Smiley can wait unless it's running out)
             if pick and not (group and (group.plan ~= "mark" and group.ends - os.clock() < 1 or group.plan == "mark" and pick.ends - os.clock() > 5)) then
-                if flat(pick.spot, root.Position) < 2 then circle = pick.spot else aim = pick.spot end
-                doing = pick.kind == "smiley" and "Smiley" or "Bear morph"
+                local under = pick.stand or pick.spot
+                if flat(under, root.Position) < 1 then circle = under else aim = under end
+                doing = pick.kind == "smiley" and (pick.precise and "Smiley in a Precise Mark" or pick.worth > 0 and "Smiley in marks" or "Smiley (no marks there)") or "Bear morph"
                 if pick.kind == "smiley" and circle and not pick.counted then
                     pick.counted = true
                     AtlasRed.stats.smiley = AtlasRed.stats.smiley + 1
@@ -76583,8 +76631,13 @@ AtlasRedSetup = function(o)
                 keepOff = {}
             elseif group then
                 if group.plan == "mark" then
-                    for _, t in ipairs(group.list) do if t.mark then aim = t.spot end end
-                    doing, onTarget = "Getting a Precise Mark", true
+                    for _, t in ipairs(group.list) do
+                        if t.mark then
+                            if t.touched and flat(t.spot, root.Position) < 2.5 then circle = t.spot else aim = t.spot end
+                            doing = t.touched and "Precise Mark + emptying the bag" or "Getting a Precise Mark"
+                        end
+                    end
+                    onTarget = true
                 else
                     local route = fullRoute(group, root.Position, speed)
                     if route[1] then
@@ -76620,8 +76673,8 @@ AtlasRedSetup = function(o)
             if not aim and not circle and (b.star or plan) and held < 3 then
                 local best, bestDistance
                 for token in pairs(o.state[1].tokens or {}) do
-                    local ok, id = pcall(function() return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:match("%d+") end)
-                    if ok and id == PRECISE then
+                    local id = tokenId(token)
+                    if id == PRECISE then
                         local d = flat(token.Position, root.Position)
                         if math.abs(token.Position.X - zone.Position.X) <= zone.Size.X / 2 and math.abs(token.Position.Z - zone.Position.Z) <= zone.Size.Z / 2
                             and not (skipped[token] and os.clock() < skipped[token]) and (not bestDistance or d < bestDistance) then
@@ -76699,8 +76752,8 @@ AtlasRedSetup = function(o)
             if (noBattle or noBoost) and (aim or circle) then
                 local to, near = aim or circle, {}
                 for token in pairs(o.state[1].tokens or {}) do
-                    local ok, id = pcall(function() return token.Parent and token.Transparency < 0.5 and token.FrontDecal.Texture:match("%d+") end)
-                    if ok and id and (noBattle and BATTLE[id] or noBoost and BOOST[id]) and flat(token.Position, root.Position) < 22
+                    local id = tokenId(token)
+                    if id and (noBattle and BATTLE[id] or noBoost and BOOST[id]) and flat(token.Position, root.Position) < 22
                         and flat(token.Position, to) > 5 then
                         table.insert(near, token.Position)
                     end
@@ -76784,7 +76837,7 @@ AtlasRedMenu = function(folder, configCell)
                     local all = 0
                     for _ in pairs(AtlasRed.data.marks) do all = all + 1 end
                     screen.Text = string.format("%s\nPrecise Marks %d/3 | Precision x%d %ds | marks %d | targets seen %d (%d mark, %d all 3, %d skipped) | X %s Star %s", AtlasRed.status,
-                        AtlasRed.preciseMarks(), AtlasRed.now and AtlasRed.now.precision or 0, AtlasRed.now and AtlasRed.now.precisionLeft or 0, all, s.seen, s.mark, s.full + s.cash, s.leave, tostring(c.xflame or "-"), tostring(c.star or "-"))
+                        AtlasRed.preciseMarks(), AtlasRed.now and AtlasRed.now.precision or 0, AtlasRed.now and AtlasRed.now.precisionLeft or 0, all, s.seen, s.mark, s.full + s.cash, math.max(0, s.seen - s.mark - s.full - s.cash), tostring(c.xflame or "-"), tostring(c.star or "-"))
                 end
             end)
             task.wait(0.2)
