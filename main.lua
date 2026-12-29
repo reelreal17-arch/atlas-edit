@@ -76087,7 +76087,7 @@ AtlasRedSetup = function(o)
                     if (c.spot.X - x) ^ 2 + (c.spot.Z - z) ^ 2 <= c.reach ^ 2 then score = score + c.worth break end
                 end
                 local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
-                score = score - ((mode == "ready" or b.star) and math.max(0, out - 5) * 0.08 or out * 0.008) -- a star is built from the middle, where the whole X fits
+                score = score - ((mode == "ready" or b.star) and math.max(0, out - 5) * (#list >= 8 and 0.01 or 0.08) or out * 0.008) -- a star is built from the middle, where the whole X fits
                 local cell = { spot = Vector3.new(x, root.Position.Y, z), score = score, near = near, covered = covered > 0 or not next(marks) }
                 table.insert(grid, cell)
                 local pull = score - flat(cell.spot, root.Position) * 0.015
