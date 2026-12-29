@@ -8841,7 +8841,7 @@ Helper_AreaRing_1592 = function(__up)
                         __up[3][1].crabcoconuts[L]=os.time()
                         _=__up[4][1].coconuts and 51 or 27
                     elseif _<=53 then
-                        _, J = 0, __up[1][1].autofarm.autopopstar
+                        _, J = 0, __up[1][1].autofarm.autopopstar or __up[1][1].pathpatterns.popstar
                     else
                         _, J = 33, __up[1][1].combat.killwindy
                     end
@@ -55791,8 +55791,15 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 10902200
                 end
             elseif _pc == 10902271 then
-                r3 = __imul32(1666872982, r1)
-                _pc = 10901817
+                -- fixed: the bubble loop was never started
+                r87 = nil
+                if r85.farmbubbles or (r85.autopopstar and (__up[4][1]["Pop Star Aura"] or __up[4][1]["Tidal Surge"])) then
+                    r2, r3, r4 = pairs(__up[6][1].bubbles)
+                    _tfor_fn[0], _tfor_st[0], _tfor_var[0] = __tfor_prep(r2, r3, r4)
+                    _pc = 10902044
+                else
+                    _pc = 10901817
+                end
             elseif _pc == 10902277 then
                 if r85.farmfuzzbombs then
                     _pc = 10901703
@@ -74306,6 +74313,86 @@ AtlasComboMine = function(farm, zone, coconut)
 end
 -- ===== End Combo coconuts =====
 
+-- ===== Added: Convert By Field Boost =====
+-- Lets you pick "Convert Balloon At" for each boost amount in Bamboo, Pine Tree and Blue Flower.
+-- No boost, any other field, or switched off = Atlas's normal "Convert Balloon At".
+AtlasConvert = { fields = {
+    { "Bamboo Field", "bamboo", "Bamboo" },
+    { "Pine Tree Forest", "pine", "Pine Tree" },
+    { "Blue Flower Field", "blue", "Blue Flower" },
+}, latch = nil, latchUntil = 0, buffs = nil, field = nil }
+
+-- Returns the chosen minutes, the field's short name and its boost amount, or nil to use the normal setting
+AtlasConvert.pick = function(config)
+    local cfg = config.convertfield
+    if not cfg or not cfg.enabled or not AtlasConvert.buffs then return nil end
+    local name = AtlasConvert.field[1]
+    for _, info in ipairs(AtlasConvert.fields) do
+        if info[1] == name then
+            local fields = AtlasConvert.buffs[1].Fields
+            local tile = fields and fields[name]
+            if not tile then return nil, info[3], 0 end
+            local amount = math.clamp(math.floor(tonumber(tostring(tile.Text.Text):match("%d+")) or 1), 1, 4)
+            return cfg[info[2] .. amount], info[3], amount
+        end
+    end
+    return nil
+end
+
+-- Used by Atlas's two balloon checks. "left" is the minutes left on Balloon Blessing.
+AtlasConvertAt = function(config, left)
+    local at = config.convert.convertHiveBalloonAt
+    local ok, chosen = pcall(AtlasConvert.pick, config)
+    if ok and chosen then at = chosen end
+    -- Once it decides to go, keep that time for 2 minutes so a boost ending on the way doesn't cancel it
+    local now = os.clock()
+    if AtlasConvert.latch and now < AtlasConvert.latchUntil then
+        at = math.max(at, AtlasConvert.latch)
+    elseif left <= at then
+        AtlasConvert.latch, AtlasConvert.latchUntil = at, now + 120
+    end
+    return at
+end
+
+AtlasConvertMenu = function(folder, configCell, buffsCell, fieldCell)
+    AtlasConvert.buffs, AtlasConvert.field = buffsCell, fieldCell
+    folder.AddSwitch("Use Field Boost Convert Times", nil, "convertfield", "enabled")
+    local label = folder.AddLabel("Field boost times: off")
+    label.TextWrapped = false
+    label.TextTruncate = Enum.TextTruncate.AtEnd
+    for _, info in ipairs(AtlasConvert.fields) do
+        for amount = 1, 4 do
+            folder.AddSlider(info[3] .. " " .. amount .. "x (blessing minutes)", nil, 5, 59, "convertfield", info[2] .. amount)
+        end
+    end
+    local env = (getgenv and getgenv()) or _G
+    env.AtlasConvertRun = (env.AtlasConvertRun or 0) + 1
+    local runId = env.AtlasConvertRun
+    task.spawn(function()
+        task.wait(5)
+        local atlasGui = _G.atlas
+        while env.AtlasConvertRun == runId and _G.atlas == atlasGui do
+            pcall(function()
+                local config = configCell[1]
+                if not config.convertfield.enabled then
+                    label.Text = "Field boost times: off"
+                elseif not config.convert.convertHiveBalloon then
+                    label.Text = "Turn on Convert Hive Balloon first"
+                else
+                    local at, name, amount = AtlasConvert.pick(config)
+                    if at then
+                        label.Text = string.format("%s %dx: converts at %d", name, amount, at)
+                    else
+                        label.Text = string.format("No boost: converts at %d", config.convert.convertHiveBalloonAt)
+                    end
+                end
+            end)
+            task.wait(1)
+        end
+    end)
+end
+-- ===== End Convert By Field Boost =====
+
 -- ===== Added: My Patterns =====
 -- Walks a fixed path in a field while Atlas's own collector still grabs things close to that path.
 -- Points are 0 to 1 across the field, read off top-down pictures: x = left to right, y = top to bottom.
@@ -74488,6 +74575,7 @@ AtlasPathSetup = function(o)
         dupedsmiley = "Digital Tokens",
         fuzzbombs = "Fuzz Bombs",
         petals = "Petals",
+        bubbles = "never", -- alts leave them for the main, mains pop them from under balloons (below)
         tokens = "tokens",
         tokenlink = "tokens",
     }
@@ -74501,6 +74589,7 @@ AtlasPathSetup = function(o)
         farmprecisemark = "Precise",
         farmblooms = "never", farmleaves = "never", farmclouds = "never", farmfires = "never",
         farmpuppyball = "never", -- chased separately below
+        farmbubbles = "never", autopopstar = "never",
         farmtriangulate = "never", autoxflame = "never", autoscorchingstar = "never",
     }
 
@@ -74956,6 +75045,99 @@ AtlasPathSetup = function(o)
         ballWait = os.clock() + 1.5 -- couldn't reach it, go back to the pattern for a bit
     end
 
+    ------------------------------------------------ building the Pop Star from under balloons (mains)
+    -- While the star is up every bubble you pop makes it stronger. Bubbles pop from 8 studs away, so stand on the
+    -- balloon's side of the bubble: it still pops, and you never leave the balloon.
+    local POP, BUBBLE_LIFE = 7, 4
+    local bubbleSeen = setmetatable({}, { __mode = "k" })
+    local bubbleTries = setmetatable({}, { __mode = "k" }) -- times it stood in reach and nothing popped
+    local shade, shadeAt = {}, 0
+    local function starUp()
+        local buffs = o.buffs[1]
+        return buffs["Pop Star Aura"] and true or false
+    end
+    local function underBalloon(spot)
+        for _, b in ipairs(shade) do
+            if (b.X - spot.X) ^ 2 + (b.Z - spot.Z) ^ 2 <= settings().popreach ^ 2 then return true end
+        end
+        return false
+    end
+    -- Where to stand to pop the most bubbles for the least walking, without leaving the balloons
+    local function findBubble(path, root)
+        if not path.face or not settings().popstar or not starUp() then return nil end
+        local now = os.clock()
+        if now - shadeAt > 0.2 then shade, shadeAt = myBalloons(path), now end
+        local speed = math.max(o.humanoid().WalkSpeed, 8)
+        local list = {}
+        for key, value in pairs(o.state[1].bubbles or {}) do
+            local id = type(value) == "table" and value or key
+            local spot = spotOf(key, value)
+            if spot and type(id) ~= "boolean" then
+                if type(id) == "table" or typeof(id) == "Instance" then
+                    bubbleSeen[id] = bubbleSeen[id] or now
+                end
+                local age = now - (bubbleSeen[id] or now)
+                if age < BUBBLE_LIFE and (bubbleTries[id] or 0) < 2 then
+                    table.insert(list, { id = id, spot = spot, left = BUBBLE_LIFE - age, worth = type(value) == "table" and value.Gold and 1.5 or 1 })
+                end
+            end
+        end
+        local best, bestAim, bestScore = nil, nil, 0
+        for _, b in ipairs(list) do
+            -- step toward the closest balloon (or toward yourself if there are none)
+            local toward, closest = root.Position, math.huge
+            for _, s in ipairs(shade) do
+                local d = (s.X - b.spot.X) ^ 2 + (s.Z - b.spot.Z) ^ 2
+                if d < closest then toward, closest = s, d end
+            end
+            local dx, dz = toward.X - b.spot.X, toward.Z - b.spot.Z
+            local length = math.sqrt(dx * dx + dz * dz)
+            local move = length > 0 and math.min(bubbleTries[b.id] and 3 or POP, length) / length or 0 -- didn't pop from there: get closer
+            local aim = Vector3.new(b.spot.X + dx * move, root.Position.Y, b.spot.Z + dz * move)
+            local fine = (#shade == 0 or underBalloon(aim)) and pathDistance(path, aim.X, aim.Z) <= settings().leash
+                and math.abs(aim.X - path.center.X) < path.halfX and math.abs(aim.Z - path.center.Z) < path.halfZ
+            for _, r in ipairs(fine and settings().nogo and path.nogo or {}) do
+                if aim.X >= r.minX and aim.X <= r.maxX and aim.Z >= r.minZ and aim.Z <= r.maxZ then fine = false end
+            end
+            if fine then
+                local travel = math.sqrt((aim.X - root.Position.X) ^ 2 + (aim.Z - root.Position.Z) ^ 2) / speed
+                if travel < b.left then
+                    local worth = 0
+                    for _, other in ipairs(list) do
+                        if (other.spot.X - aim.X) ^ 2 + (other.spot.Z - aim.Z) ^ 2 <= (POP + 0.5) ^ 2 and travel < other.left then
+                            worth = worth + other.worth
+                        end
+                    end
+                    local score = worth / (travel + 0.1)
+                    if score > bestScore then best, bestAim, bestScore = b, aim, score end
+                end
+            end
+        end
+        return best, bestAim
+    end
+    -- Pops bubble after bubble until there are none it can reach
+    local function popBubbles(path)
+        local started, standing, standingAt = os.clock(), nil, 0
+        while os.clock() - started < 3 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            local bubble, aim = findBubble(path, root)
+            if not bubble then return end
+            busyUntil = os.clock() + 8
+            local away = math.sqrt((aim.X - root.Position.X) ^ 2 + (aim.Z - root.Position.Z) ^ 2)
+            if away < 1.2 then
+                if standing ~= bubble.id then
+                    standing, standingAt = bubble.id, os.clock()
+                elseif os.clock() - standingAt > 0.2 then
+                    bubbleTries[bubble.id] = (bubbleTries[bubble.id] or 0) + 1
+                    standing = nil
+                end
+            end
+            humanoid:MoveTo(aim)
+            RunService.Heartbeat:Wait()
+        end
+    end
+
     local walk = { id = nil, index = 1, last = 0 }
 
     -- While Atlas waits on something (like a digital token charging), move in a small circle on that spot
@@ -75059,8 +75241,9 @@ AtlasPathSetup = function(o)
             if os.clock() - began > 4 then break end
 
             local now, leftAt = os.clock(), root.Position
-            if findBall(path, root) then
-                chaseBall(path)
+            local bubble = findBubble(path, root)
+            if bubble or findBall(path, root) then
+                if bubble then popBubbles(path) else chaseBall(path) end
                 root, humanoid = o.root(), o.humanoid()
                 if not root or not humanoid then break end
                 cameBack(leftAt)
@@ -75112,7 +75295,7 @@ AtlasPathSetup = function(o)
                                 table.insert(blocked, { x = goal.X, z = goal.Z, till = os.clock() + 20 })
                             end
                         end
-                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or (not combo and nextFalling(at, speed)) then
+                        if blockedNow or not at or not body or body.Health <= 0 or current() ~= path or findBall(path, at) or findBubble(path, at) or (not combo and nextFalling(at, speed)) then
                             if not done then task.cancel(thread) end
                             if not path.face and not blockedNow then noDigitalUntil = os.clock() + 4 end
                             nextLook = 0
@@ -75187,90 +75370,12 @@ AtlasPathMenu = function(folder, configCell)
     }, nil, nil, "pathpatterns", "face")
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
+    folder.AddSwitch("Mains Build Pop Star Under Balloons", nil, "pathpatterns", "popstar")
+    folder.AddSlider("Stay This Close To Balloons (studs)", nil, 4, 25, "pathpatterns", "popreach")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
 end
 -- ===== End My Patterns =====
-
--- ===== Added: Convert By Field Boost =====
--- Lets you pick "Convert Balloon At" for each boost amount in Bamboo, Pine Tree and Blue Flower.
--- No boost, any other field, or switched off = Atlas's normal "Convert Balloon At".
-AtlasConvert = { fields = {
-    { "Bamboo Field", "bamboo", "Bamboo" },
-    { "Pine Tree Forest", "pine", "Pine Tree" },
-    { "Blue Flower Field", "blue", "Blue Flower" },
-}, latch = nil, latchUntil = 0, buffs = nil, field = nil }
-
--- Returns the chosen minutes, the field's short name and its boost amount, or nil to use the normal setting
-AtlasConvert.pick = function(config)
-    local cfg = config.convertfield
-    if not cfg or not cfg.enabled or not AtlasConvert.buffs then return nil end
-    local name = AtlasConvert.field[1]
-    for _, info in ipairs(AtlasConvert.fields) do
-        if info[1] == name then
-            local fields = AtlasConvert.buffs[1].Fields
-            local tile = fields and fields[name]
-            if not tile then return nil, info[3], 0 end
-            local amount = math.clamp(math.floor(tonumber(tostring(tile.Text.Text):match("%d+")) or 1), 1, 4)
-            return cfg[info[2] .. amount], info[3], amount
-        end
-    end
-    return nil
-end
-
--- Used by Atlas's two balloon checks. "left" is the minutes left on Balloon Blessing.
-AtlasConvertAt = function(config, left)
-    local at = config.convert.convertHiveBalloonAt
-    local ok, chosen = pcall(AtlasConvert.pick, config)
-    if ok and chosen then at = chosen end
-    -- Once it decides to go, keep that time for 2 minutes so a boost ending on the way doesn't cancel it
-    local now = os.clock()
-    if AtlasConvert.latch and now < AtlasConvert.latchUntil then
-        at = math.max(at, AtlasConvert.latch)
-    elseif left <= at then
-        AtlasConvert.latch, AtlasConvert.latchUntil = at, now + 120
-    end
-    return at
-end
-
-AtlasConvertMenu = function(folder, configCell, buffsCell, fieldCell)
-    AtlasConvert.buffs, AtlasConvert.field = buffsCell, fieldCell
-    folder.AddSwitch("Use Field Boost Convert Times", nil, "convertfield", "enabled")
-    local label = folder.AddLabel("Field boost times: off")
-    label.TextWrapped = false
-    label.TextTruncate = Enum.TextTruncate.AtEnd
-    for _, info in ipairs(AtlasConvert.fields) do
-        for amount = 1, 4 do
-            folder.AddSlider(info[3] .. " " .. amount .. "x (blessing minutes)", nil, 5, 59, "convertfield", info[2] .. amount)
-        end
-    end
-    local env = (getgenv and getgenv()) or _G
-    env.AtlasConvertRun = (env.AtlasConvertRun or 0) + 1
-    local runId = env.AtlasConvertRun
-    task.spawn(function()
-        task.wait(5)
-        local atlasGui = _G.atlas
-        while env.AtlasConvertRun == runId and _G.atlas == atlasGui do
-            pcall(function()
-                local config = configCell[1]
-                if not config.convertfield.enabled then
-                    label.Text = "Field boost times: off"
-                elseif not config.convert.convertHiveBalloon then
-                    label.Text = "Turn on Convert Hive Balloon first"
-                else
-                    local at, name, amount = AtlasConvert.pick(config)
-                    if at then
-                        label.Text = string.format("%s %dx: converts at %d", name, amount, at)
-                    else
-                        label.Text = string.format("No boost: converts at %d", config.convert.convertHiveBalloonAt)
-                    end
-                end
-            end)
-            task.wait(1)
-        end
-    end)
-end
--- ===== End Convert By Field Boost =====
 
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
@@ -75736,7 +75841,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, show = false, face = "Auto (Mains Only)",
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
