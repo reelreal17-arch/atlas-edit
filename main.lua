@@ -76277,6 +76277,13 @@ AtlasRedSetup = function(o)
         ["253828517"] = 4, ["1472256444"] = 5, ["1629547638"] = 5, ["2499540966"] = 5, ["2499514197"] = 5, ["6077288982"] = 6, ["4528379338"] = 8 }
     -- How full X-Flame should be at this many star tokens. Picking up a few by accident shouldn't set it off early.
     AtlasRed.loadTo = function(star) return star < 14 and 14 or star < 20 and 18 or 23 end
+    -- In a star the next X-Flame should go off the moment its cooldown is over. Battle tokens don't count while it's on
+    -- cooldown, so the ones that show up near the end of it are left lying there for a Token Link or all 3 targets right after.
+    AtlasRed.xWait = function(b) -- seconds until battle tokens count again, 0 = now, nil = not relevant
+        if not b.star or not settings().xflame or b.starAge > 40 then return nil end
+        if count.xflame ~= nil then return 0 end
+        return math.max(0.1, (AtlasRed.xAt or 0) + 20 - os.clock())
+    end
     AtlasRed.focusDue = function(b) return (b.focus or 0) >= 5 and (b.focusLeft or 99) < 6 and (count.xflame or 0) <= 23 end
     local skipped = {}
     local locked -- keeps going for the same one until it has it, so it walks straight
@@ -76328,6 +76335,8 @@ AtlasRedSetup = function(o)
                 local lastFocus = id == FOCUS and AtlasRed.focusDue(b)
                 if hold and BATTLE[id] and not lastFocus then value = 0 end -- saving X-Flame for the star
                 if lastFocus then value = 20 end
+                local wait = AtlasRed.xWait(b)
+                if wait and wait > 0 and wait < 6 and BATTLE[id] and not lastFocus and id ~= PRECISE then value = 0 end
                 local boost = false
                 if BOOST[id] then
                     if plan == "wait" then value = 0 -- one more could start the star before the marks are up
@@ -76851,16 +76860,12 @@ AtlasRedSetup = function(o)
             end
         end
         -- 4. Time runs out (Smiley, star or morph): grab a pink one if there's a moment for it, then go with what's up
-        local ends = math.min(left, b.morph and not soonest(bears, limit) and b.starAge >= 12 and b.morphLeft or 99)
+        local ends = math.min(left, b.morph and not soonest(bears, limit) and b.starAge >= 8 and b.morphLeft or 99)
         local pink, t = nil, nil
         if pinkLeft < go + 0.3 then pink, t = nextPink(limit) end
-        -- Bear, Inspire and Pink are nice to have, not a must. If it gets here there's no bear or Inspire left to fetch,
-        -- so with a decent star there's nothing to wait for.
-        local waitingFor = false
-        if b.inspire == 0 then
-            for _, d in ipairs(inspires) do if not d.token and d.ends > now + 1.5 and time(d.spot, smiley.stand) < 3.4 then waitingFor = true end end
-        end
-        local enough = not waitingFor and (b.big or b.starAge >= 20 or b.starAge >= 12 and (b.morph or b.inspire > 0))
+        -- Nothing special up: hold it as long as it lasts. The star keeps growing, and a full one makes the same Smiley
+        -- worth several times more. With a morph it goes before that runs out. (Inspire went straight to it above.)
+        local enough = b.grown == true or AtlasRed.preciseMarks(5) < 3 -- (or before the marks run out on it)
         if enough or ends - go < 1.3 + (pink and t + 0.3 or 0) then
             if pink and t + time(pink.spot, smiley.stand) + 1.3 < left then pink.rush = true return pink end
             smiley.rush = true
