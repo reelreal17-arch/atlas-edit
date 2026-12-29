@@ -74409,9 +74409,12 @@ end
 AtlasPathFields = {
     -- "standard": picture right = +X, down = +Z.   "turned": picture right = +Z, up = +X.
     { name = "Pine Tree Forest", key = "pine", view = "standard", default = "Tadskirt Pinetree", patterns = {
-        ["Tadskirt Pinetree"] = { alwaysCombo = true, -- goes around the main's Plate area in the top left
-            points = { { .08, .77 }, { .74, .77 }, { .78, .10 }, { .64, .13 }, { .64, .68 }, { .60, .84 }, { .08, .84 } },
+        ["Tadskirt Pinetree"] = { alwaysCombo = true, straight = true, -- 2 straight lines, then back over them
+            points = { { .08, .80 }, { .71, .80 }, { .71, .12 }, { .71, .80 } },
             nogo = { { 0, 0, .52, .42 } },
+        },
+        ["Two Lines Side By Side"] = { alwaysCombo = true, straight = true, -- up one line, back down the other
+            points = { { .08, .66 }, { .92, .66 }, { .92, .84 }, { .08, .84 } },
         },
         ["Main One Side"] = { face = true, look = { 0, 1 }, side = { 0, 0, 1, .5 } },
         ["Main Pinetree"] = {
@@ -74422,8 +74425,11 @@ AtlasPathFields = {
         },
     } },
     { name = "Bamboo Field", key = "bamboo", view = "turned", default = "Tadskirt Bamboo", patterns = {
-        ["Tadskirt Bamboo"] = { alwaysCombo = true,
-            points = { { .14, .85 }, { .72, .85 }, { .73, .31 }, { .84, .33 }, { .84, .84 }, { .74, .92 }, { .14, .92 } },
+        ["Tadskirt Bamboo"] = { alwaysCombo = true, straight = true, -- 2 straight lines, then back over them
+            points = { { .14, .88 }, { .78, .88 }, { .78, .32 }, { .78, .88 } },
+        },
+        ["Two Lines Side By Side"] = { alwaysCombo = true, straight = true, -- up one line, back down the other
+            points = { { .10, .16 }, { .90, .16 }, { .90, .34 }, { .10, .34 } },
         },
         ["Main One Side"] = { face = true, look = { 0, -1 }, side = { 0, .5, 1, 1 } },
         ["Main Bamboo"] = {
@@ -74437,8 +74443,11 @@ AtlasPathFields = {
         },
     } },
     { name = "Blue Flower Field", key = "blue", view = "turned", default = "Tadskirt Blue Flower", patterns = {
-        ["Tadskirt Blue Flower"] = { alwaysCombo = true,
-            points = { { .13, .30 }, { .13, .94 }, { .78, .94 }, { .78, .88 }, { .24, .88 }, { .24, .59 }, { .22, .30 } },
+        ["Tadskirt Blue Flower"] = { alwaysCombo = true, straight = true, -- 2 straight lines, then back over them
+            points = { { .18, .30 }, { .18, .91 }, { .78, .91 }, { .18, .91 } },
+        },
+        ["Two Lines Side By Side"] = { alwaysCombo = true, straight = true, -- up one line, back down the other
+            points = { { .10, .16 }, { .90, .16 }, { .90, .34 }, { .10, .34 } },
         },
         ["Main One Side"] = { face = true, look = { 0, -1 }, side = { 0, .5, 1, 1 } },
         ["Main Blue Flower"] = {
@@ -74542,7 +74551,7 @@ AtlasPathSetup = function(o)
         if pattern.plates then id = id .. "|" .. cfg.platesize .. "|" .. cfg.plateout .. tostring(cfg.platesecond) end
         if built[id] then return built[id] end
 
-        local path = { id = id, points = {}, nogo = {}, face = pattern.face, alwaysCombo = pattern.alwaysCombo, center = zone.Position,
+        local path = { id = id, points = {}, nogo = {}, face = pattern.face, alwaysCombo = pattern.alwaysCombo, straight = pattern.straight, center = zone.Position,
             halfX = zone.Size.X / 2, halfZ = zone.Size.Z / 2 }
         local hx, hz = zone.Size.X / 2 - EDGE, zone.Size.Z / 2 - EDGE
         local source = pattern.plates and platePoints(zone, info, pattern, cfg.platesize, cfg.plateout, cfg.platesecond) or pattern.points
@@ -74631,7 +74640,7 @@ AtlasPathSetup = function(o)
         showers = "timed", -- showers and coconuts are handled below so it never stands waiting for them
         coconuts = "timed",
         combococonuts = "Combo Coconuts",
-        dupedtokens = "Digital Tokens",
+        dupedtokens = "Digital Tokens", -- grabDuped below
         dupedbear = "Digital Tokens",
         dupedsmiley = "Digital Tokens",
         fuzzbombs = "Fuzz Bombs",
@@ -74729,7 +74738,7 @@ AtlasPathSetup = function(o)
             local length = math.sqrt(hx * hx + hz * hz)
             local ahead = length > 1 and ((position.X - me.X) * hx + (position.Z - me.Z) * hz) / length or 0
             local timed = BUCKETS[bucket] == "timed"
-            if ahead < (timed and -25 or -5) then return false end
+            if ahead < (timed and -25 or active.straight and 1 or -5) then return false end -- straight lines never turn around for one
             -- Only near the stretch it's walking right now, so it doesn't go back around a corner it already turned
             local along = math.clamp(ahead, 0, length) / math.max(length, 1)
             local ex, ez = position.X - (me.X + hx * along), position.Z - (me.Z + hz * along)
@@ -74741,6 +74750,7 @@ AtlasPathSetup = function(o)
             if cfg.nohoney ~= false and select(2, iconOf(key)) == HONEY then return false end
             local wanted = isPriority(key)
             if not wanted and (returning or not choice("All Tokens")) then return false end
+            if active.straight and not wanted and pathDistance(active, position.X, position.Z) > math.min(8, cfg.leash) then return false end
             local reach = wanted and math.max(cfg.reach, 40) or cfg.reach -- goes further for priority tokens
             local dx, dz = position.X - me.X, position.Z - me.Z
             if not active.side and dx * dx + dz * dz > reach * reach then return false end
@@ -74754,7 +74764,7 @@ AtlasPathSetup = function(o)
             local kind = BUCKETS[bucket]
             if not kind or not active or type(real) ~= "table" then return real end
             local out = {}
-            if kind == "tokens" then return out end
+            if kind == "tokens" or kind == "Digital Tokens" then return out end -- both are picked up below
             if choice(kind) or (bucket == "combococonuts" and active.alwaysCombo) then
                 for key, value in pairs(real) do
                     if allowed(bucket, key, value) then out[key] = value end
@@ -75017,6 +75027,7 @@ AtlasPathSetup = function(o)
     local function pointAt(path, index) return path.side and path.wander or path.points[index] end
     -- Next point on the path. Mains skip points that aren't under one of your balloons.
     local function nextPoint(path, index, from)
+        if path.straight then return index % #path.points + 1 end -- always in order
         if path.side then
             path.wander = wander(path, from)
             return 1
@@ -75425,7 +75436,7 @@ AtlasPathSetup = function(o)
     local function dodge(path, from, target)
         local dx, dz = target.X - from.X, target.Z - from.Z
         local length = math.sqrt(dx * dx + dz * dz)
-        if not settings().dodge or length < 6 then return target end
+        if path.straight or not settings().dodge or length < 6 then return target end
         local near = {}
         for key, value in pairs(o.state[1].bubbles or {}) do
             local spot = spotOf(key, value)
@@ -75457,7 +75468,102 @@ AtlasPathSetup = function(o)
         return best
     end
 
+    -- Straight patterns: get back on the line and walk along it, instead of cutting diagonally to the next point
+    local function onLine(path, index, from)
+        local count = #path.points
+        local a, b = path.points[(index - 2) % count + 1], path.points[index]
+        local vx, vz = b.X - a.X, b.Z - a.Z
+        local length = math.sqrt(vx * vx + vz * vz)
+        if length < 1 then return b end
+        local along = math.clamp(((from.X - a.X) * vx + (from.Z - a.Z) * vz) / length + 14, 0, length)
+        return Vector3.new(a.X + vx / length * along, b.Y, a.Z + vz / length * along)
+    end
+
+    ------------------------------------------------ duped (digital) tokens
+    -- Same rules as Atlas: skip brand new ones, bears only without a morph, Smileys after "Smiley Token Wait Duration".
+    -- Takes the ones ticked in "Allowed Duped Tokens" and in "Priority Tokens".
+    local dupeDone = setmetatable({}, { __mode = "k" })
+    local tracked = -math.huge
+    local function trackDuped()
+        if os.clock() - tracked < 5 or not choice("Digital Tokens") then return end
+        tracked = os.clock()
+        pcall(function() o.trackDuped(true) end) -- Atlas only lists them with its own "Farm Duped Tokens" on
+    end
+    local function dupeOf(key, value) -- the token itself and when it showed up
+        local token = (type(key) == "number" or type(key) == "string") and value or key
+        if type(token) == "table" then return token, token.Start end
+        return token, type(value) == "table" and value.time or value
+    end
+    local function dupeOver(bucket, key, token)
+        if dupeDone[token] or o.state[1][bucket][key] == nil then return true end
+        if type(token) == "table" then return token.ChargeStart ~= nil and os.clock() - token.ChargeStart > 1 end
+        local ok, over = pcall(function()
+            return not token.Parent or token.Attachment.BillboardGuiBack.FrontCircle1.Rotation < 90
+        end)
+        return ok and over
+    end
+    local function findDuped(path, root)
+        if not choice("Digital Tokens") then return nil end
+        local best, bestDistance = nil, math.huge
+        for _, bucket in ipairs({ "dupedsmiley", "dupedbear", "dupedtokens" }) do
+            local wait = bucket == "dupedbear" and 10 or bucket == "dupedsmiley" and (o.config[1].autofarm.smileytime or 4) or 2
+            if bucket ~= "dupedbear" or not o.buffs[1].Bear then
+                for key, value in pairs(o.state[1][bucket] or {}) do
+                    local token, since = dupeOf(key, value)
+                    if type(since) ~= "number" or os.clock() - since > wait then
+                        local wanted = bucket ~= "dupedtokens"
+                        if not wanted then
+                            local _, id = iconOf(token)
+                            if not id and type(value) == "table" then
+                                pcall(function() id = value.decal.Texture:match("%d+") end)
+                            end
+                            local lists = o.tokenIds[1]
+                            wanted = id and ((lists.duped and lists.duped[id]) or (lists.autofarm and lists.autofarm[id]))
+                        end
+                        if wanted and not dupeOver(bucket, key, token) and allowed(bucket, key, value) then
+                            local spot = spotOf(key, value)
+                            local d = (spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2
+                            if d < bestDistance then best, bestDistance = { bucket = bucket, key = key, token = token, spot = spot }, d end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    -- Goes there and stays on it until it's charged. Bubbles, tokens and the ball wait.
+    local function grabDuped(path, duped, around)
+        local arrived, movedFrom, movedAt = nil, nil, os.clock()
+        local started = os.clock()
+        while os.clock() - started < 12 do
+            local root, humanoid = o.root(), o.humanoid()
+            if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
+            if dupeOver(duped.bucket, duped.key, duped.token) then break end
+            if arrived and os.clock() - arrived > 6 then break end
+            busyUntil = os.clock() + 8
+            local spot = duped.spot
+            local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
+            if away < 3 then
+                arrived = arrived or os.clock()
+                humanoid:MoveTo(around(Vector3.new(spot.X, root.Position.Y, spot.Z), root.Position))
+            else
+                AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
+                if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 then
+                    movedFrom, movedAt = root.Position, os.clock()
+                elseif os.clock() - movedAt > 1.5 then
+                    table.insert(blocked, { x = spot.X, z = spot.Z, till = os.clock() + 20 })
+                    return
+                elseif os.clock() - movedAt > 0.4 then
+                    AtlasSidestep(humanoid, root.Position, spot)
+                end
+            end
+            RunService.Heartbeat:Wait()
+        end
+        dupeDone[duped.token] = true
+    end
+
     local walk = { id = nil, index = 1, last = 0 }
+    local comboBlind = 0 -- until when a combo coconut Atlas doesn't want is ignored
     -- After 3 seconds of nothing but priority tokens, bubbles and the ball get 1 second and Atlas gets one look
     local restUntil, owed = 0, false
 
@@ -75490,6 +75596,7 @@ AtlasPathSetup = function(o)
         local root, humanoid = o.root(), o.humanoid()
         if not root or not humanoid or humanoid.Health <= 0 then return false end
         active = path
+        trackDuped()
 
         local off, nextIndex = pathDistance(path, root.Position.X, root.Position.Z)
         if walk.id ~= path.id or os.clock() - walk.last > 10 or off > settings().leash + 15 then
@@ -75502,7 +75609,7 @@ AtlasPathSetup = function(o)
             return math.sqrt((point.X - root.Position.X) ^ 2 + (point.Z - root.Position.Z) ^ 2)
         end
         local speed = math.max(humanoid.WalkSpeed, 8)
-        local giveUp = flat(walk.resume or target) / speed + 1.5
+        local giveUp = flat(walk.resume or target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
         local began, walked, nextLook, nextMove = os.clock(), 0, 0, 0
         local stuckAt, stuckTime = root.Position, os.clock()
         if walk.stuckAt and os.clock() - walk.last < 1 then stuckAt, stuckTime = walk.stuckAt, walk.stuckTime end
@@ -75511,21 +75618,21 @@ AtlasPathSetup = function(o)
         local function cameBack(leftAt)
             nextMove, walked, nextLook = 0, 0, 0
             if path.side then -- no exact path to go back to
-                walk.resume, giveUp = nil, flat(target) / speed + 1.5
+                walk.resume, giveUp = nil, flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
                 return
             end
             if not path.face then -- alts just carry on forward
                 walk.resume, walk.index = nil, skipPassed(path, walk.index, root.Position)
                 target = pointAt(path, walk.index)
-                giveUp = flat(target) / speed + 1.5
+                giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
                 return
             end
             if not walk.resume and flat(leftAt) > 2.2 then walk.resume = leftAt end
             if walk.resume and not straightOk(path, root.Position, walk.resume, settings().leash) then
-                giveUp = flat(walk.resume) / speed + 1.5 -- mains always go back to the spot they left
+                giveUp = flat(walk.resume) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5) -- mains always go back to the spot they left
                 return
             end
-            giveUp = flat(walk.resume or target) / speed + 1.5
+            giveUp = flat(walk.resume or target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
         end
 
         while true do
@@ -75536,25 +75643,27 @@ AtlasPathSetup = function(o)
             -- After a pickup, go back to the exact spot it left first, then carry on in order
             if walk.resume and (flat(walk.resume) < 2.2 or walked > giveUp) then
                 walk.resume, walked, nextMove = nil, 0, 0
-                giveUp = flat(target) / speed + 1.5
+                giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
             end
             returning = walk.resume ~= nil
             heading = not path.face and target or nil
             if not walk.resume and (flat(target) < 2.2 or walked > giveUp) then
                 walk.index = nextPoint(path, walk.index, root.Position)
                 target, walked, nextMove = pointAt(path, walk.index), 0, 0
-                giveUp = flat(target) / speed + 1.5
+                giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
             end
             if os.clock() >= nextMove then
                 local aim = walk.resume or target
-                if not path.face and not walk.resume then
+                if path.straight then
+                    aim = onLine(path, walk.index, root.Position)
+                elseif not path.face and not walk.resume then
                     aim = dodge(path, root.Position, target)
                     if aim ~= target then -- going around something can carry it past the point
                         local index = skipPassed(path, walk.index, root.Position)
                         if index ~= walk.index then
                             walk.index, walked = index, 0
                             target = path.points[index]
-                            giveUp = flat(target) / speed + 1.5
+                            giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
                             aim = dodge(path, root.Position, target)
                         end
                     end
@@ -75565,14 +75674,19 @@ AtlasPathSetup = function(o)
             -- Pushing against a wall or a bamboo stalk: step to the side, then skip to the next point
             if flat(stuckAt) > 2 then
                 stuckAt, stuckTime = root.Position, os.clock()
-            elseif os.clock() - stuckTime > 0.9 then
+            elseif path.straight and os.clock() - stuckTime > 2.5 then -- no way around it: turn back on the same line
+                walk.index = (walk.index - 2) % #path.points + 1
+                target, walked, nextMove = pointAt(path, walk.index), 0, 0
+                giveUp = flat(target) / speed * 2 + 4
+                stuckTime = os.clock()
+            elseif not path.straight and os.clock() - stuckTime > 0.9 then
                 path.bad = path.bad or {}
                 path.bad[walk.index] = os.clock() + 60
                 walk.resume, walk.index = nil, nextPoint(path, walk.index, root.Position)
                 target, walked, nextMove = pointAt(path, walk.index), 0, 0
-                giveUp = flat(target) / speed + 1.5
+                giveUp = flat(target) / speed * (path.straight and 2 or 1) + (path.straight and 4 or 1.5)
                 stuckTime = os.clock()
-            elseif os.clock() - stuckTime > 0.4 then
+            elseif os.clock() - stuckTime > (path.straight and 0.2 or 0.4) then
                 AtlasSidestep(humanoid, root.Position, walk.resume or target)
                 nextMove = os.clock() + 0.1
             end
@@ -75584,19 +75698,24 @@ AtlasPathSetup = function(o)
             local frog = findFrog(path, root)
             local ball = findBall(path, root)
             local prize = findToken(path, root, true)
+            local combo = now >= comboBlind and comboReady(path) -- alts: combo coconuts go before everything but frogs
+            local duped = not combo and findDuped(path, root)
+            if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
             if prize and nextFalling(root, speed) then
                 prize, bubble, nextLook = nil, nil, 0
             elseif prize and ((now < restUntil and (bubble or ball)) or (owed and not bubble and not ball)) then
                 prize = nil
                 if owed and not bubble and not ball then nextLook, noPickupUntil = 0, 0 end
             end
-            if frog or prize or bubble or ball then
+            if frog or duped or prize or bubble or ball then
                 if frog then
                     grabFrog(path)
+                elseif duped then
+                    grabDuped(path, duped, around)
                 elseif prize then
-                    if grabToken(path, true, speed) then restUntil, owed = os.clock() + 1, true end
+                    if grabToken(path, true, speed, function(at) return findDuped(path, at) or (os.clock() >= comboBlind and comboReady(path)) end) then restUntil, owed = os.clock() + 1, true end
                 elseif bubble then
-                    popBubbles(path, function(at) return os.clock() >= restUntil and findToken(path, at, true) ~= nil end)
+                    popBubbles(path, function(at) return findDuped(path, at) or (os.clock() >= restUntil and findToken(path, at, true) ~= nil) end)
                 else
                     chaseBall(path)
                 end
@@ -75607,7 +75726,7 @@ AtlasPathSetup = function(o)
             elseif now >= nextLook and now >= noPickupUntil then
                 nextLook, owed = now + 0.1, false
                 local key, spot, land
-                if not comboReady(path) then key, spot, land = nextFalling(root, speed) end
+                if not combo then key, spot, land = nextFalling(root, speed) end
                 if key then
                     while os.clock() < land + 0.1 do
                         root, humanoid = o.root(), o.humanoid()
@@ -75629,7 +75748,6 @@ AtlasPathSetup = function(o)
                     ask.skipoverlap = true
                     -- Atlas collects in its own thread, so a shower or coconut that's about to land can interrupt it
                     local done, ok, problem = false, true, nil
-                    local combo = comboReady(path)
                     waiting = true
                     local thread = task.spawn(function()
                         ok, problem = pcall(collect, ask)
@@ -75669,9 +75787,11 @@ AtlasPathSetup = function(o)
                         end
                         cameBack(leftAt)
                         stuckAt, stuckTime = root.Position, os.clock()
+                    elseif combo then
+                        comboBlind = os.clock() + 2
                     elseif findToken(path, root, false) then -- nothing better around: the rest of the tokens
                         grabToken(path, false, speed, function(at)
-                            return findToken(path, at, true) or findBubble(path, at) or findBall(path, at) or findFrog(path, at)
+                            return findDuped(path, at) or findToken(path, at, true) or findBubble(path, at) or findBall(path, at) or findFrog(path, at)
                         end)
                         root, humanoid = o.root(), o.humanoid()
                         if not root or not humanoid then break end
@@ -138507,7 +138627,7 @@ AtlasBSS_Main = function(...)
         })
         AtlasPathSetup({
             config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], keys = _R[232], zone = _C[264], name = _C[266], tokenIds = { _R[355] },
-            root = _R[224], humanoid = _R[225], buffTags = _R[357],
+            root = _R[224], humanoid = _R[225], buffTags = _R[357], trackDuped = _R[277],
             buffTile = function(tag) return _C[228][1](_C[235][1].BuffTile, tag) end,
             makeCollector = function(configCell, stateCell)
                 local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
