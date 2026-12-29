@@ -57569,7 +57569,7 @@ Auth_Cloud_8510 = function(__up)
             elseif _pc == 13700477 then
                 r2 = __up[4][1]
                 r3 = bit32.bor(1377348471 - 4005442785, 0)
-                if r2.ReindeerFetch.Percent.Size.Y.Scale < 0.5 then
+                if r2.ReindeerFetch.Percent.Size.Y.Scale <= (__up[1][1].pathpatterns.guidanceat or 3) / 15 then
                     _pc = 13701100
                 else
                     _pc = 13700829
@@ -65661,7 +65661,7 @@ Crypto_x100_9507 = function(__up)
                     if __up[1][1].puffshrooms.maintain then
                         if __up[2][1].PuffBlessing then
                             if not (__up[2][1].PuffBlessing.Text.Text ~= "x100") then
-                                if (__up[1][1].puffshrooms.refreshat or 3) / 180 < __up[2][1].PuffBlessing.Percent.Size.Y.Scale then -- was always 54 minutes
+                                if (__up[1][1].puffshrooms.startat or 90) / 180 < __up[2][1].PuffBlessing.Percent.Size.Y.Scale then -- was always 54 minutes
                                     return
                                 end
                             end
@@ -74783,9 +74783,18 @@ AtlasPathSetup = function(o)
         end)
         return ok and position or nil
     end
+    -- Reindeer Guidance: play until x10, then leave the ball alone until the buff is almost out
+    local function guidanceFull()
+        local ok, full = pcall(function()
+            local buff = o.buffs[1].ReindeerFetch
+            return buff ~= nil and tonumber(buff.Text.Text:match("%d+")) == 10
+                and buff.Percent.Size.Y.Scale > (settings().guidanceat or 3) / 15
+        end)
+        return ok and full == true
+    end
     -- The closest ball in this field that isn't in an X area
     local function findBall(path, root)
-        if not path.face or not settings().puppy or os.clock() < ballWait then return nil end
+        if not path.face or not settings().puppy or os.clock() < ballWait or guidanceFull() then return nil end
         local best, bestSpot, bestDistance = nil, nil, math.huge
         for ball in pairs(balls) do
             local spot = ball.Parent and ballSpot(ball)
@@ -75064,6 +75073,7 @@ AtlasPathMenu = function(folder, configCell)
     }, nil, nil, "pathpatterns", "face")
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
+    folder.AddSlider("Refresh x10 Reindeer Guidance At (minutes left)", nil, 1, 14, "pathpatterns", "guidanceat")
     folder.AddSwitch("Never Enter X Areas", nil, "pathpatterns", "nogo")
     folder.AddSwitch("Show Path", nil, "pathpatterns", "show")
 end
@@ -75527,7 +75537,7 @@ AtlasBSS_Main = function(...)
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].pathpatterns = {
-            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, show = false, face = "Auto (Mains Only)",
+            collect = false, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, guidanceat = 3, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
@@ -75829,7 +75839,7 @@ AtlasBSS_Main = function(...)
             priorityfields = false,
             rarity = "Common",
             maintain = false,
-            refreshat = 3,
+            startat = 90,
             mintime = 30,
             min = 1,
             max = 15,
@@ -136159,7 +136169,7 @@ AtlasBSS_Main = function(...)
         _C[372][1] = bit32.bxor(_C[372][1], bit32.bor(268452882 - 4257141995, 0))
         _R[374] = fn_6929({ { _R[373] }, _C[353], { _R[272] }, _C[221], { _R[231] }, { _R[251] }, { _R[225] } })
         AtlasPathSetup({
-            config = _C[221], state = _C[274], shared = _C[223], name = _C[266], tokenIds = { _R[355] },
+            config = _C[221], state = _C[274], shared = _C[223], buffs = _C[319], name = _C[266], tokenIds = { _R[355] },
             root = _R[224], humanoid = _R[225],
             makeCollector = function(configCell, stateCell)
                 local picker = Auth_Cloud_8510({ configCell, _C[223], _C[265], _C[319], { _R[213] }, stateCell, { _R[270] }, _C[264], { _R[271] }, { _R[251] }, { _R[354] }, { _R[225] }, _C[266], { _R[355] }, { _R[224] }, { _R[357] }, _C[228], _C[235], { _R[231] } })
@@ -140442,7 +140452,7 @@ AtlasBSS_Main = function(...)
                     _C[17][1] = "puffshrooms"
                     _C[18][1] = "maintain"
                     _C[11][1].AddSwitch(_C[15][1], _R[1], _C[17][1], _C[18][1])
-                    _C[11][1].AddSlider("Start Refreshing At (minutes left)", nil, 1, 175, "puffshrooms", "refreshat")
+                    _C[11][1].AddSlider("Start Refreshing At (minutes left)", nil, 10, 175, "puffshrooms", "startat")
                     _R[21] = { Left = true }
                     _C[15][1] = "Minimum Level"
                     _C[17][1] = 1
