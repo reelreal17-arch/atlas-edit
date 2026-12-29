@@ -40637,6 +40637,10 @@ fn_5819 = function(__up)
     return function(arg1, arg2, arg3)
         local r2, r3, r5, r6, r7, r8, r9, r10, r11, r13, r23, r24, r25
         r2 = __up[1][1]
+        if not r2 or not __up[2][1] then -- fixed: no field picked yet
+            task.wait(0.1)
+            return
+        end
         r9 = r2.X
         r10 = r2.Z
         local _pc = -1
@@ -55441,7 +55445,7 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 10901880
                 end
             elseif _pc == 10901901 then
-                if arg1.origin.magnitude < arg1.range then
+                if (arg1.origin - r67.Position).magnitude < arg1.range then
                     _pc = 10901857
                 else
                     _pc = 10901880
@@ -55589,9 +55593,12 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 10901880
                 end
             elseif _pc == 10902021 then
-                r4 = bit32.lshift(3695602644, 5)
-                r3 = bit32.bor(2295167616, 0)
-                _pc = 10901849
+                -- fixed: only go for flames when Flame Heat is running down
+                if __up[4][1].Flame.Size.Y.Scale < 0.8 then
+                    _pc = 10902040
+                else
+                    _pc = 10902090
+                end
             elseif _pc == 10902033 then
                 if (arg1.origin - r64.Position).magnitude < arg1.range then
                     _pc = 10902173
@@ -55615,7 +55622,12 @@ Auth_Cloud_8510 = function(__up)
                     _pc = 10901817
                 end
             elseif _pc == 10902055 then
-                _pc = 10901849
+                -- fixed: only go for flames while Scorching Star is active
+                if __up[4][1]["Scorching Star Aura"] then
+                    _pc = 10902040
+                else
+                    _pc = 10902171
+                end
             elseif _pc == 10902070 then
                 if arg1.avoid then
                     _pc = 10902183
