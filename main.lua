@@ -55305,7 +55305,9 @@ Auth_Cloud_8510 = function(__up)
                 end
                 _pc = 10902271
             elseif _pc == 10901716 then
-                if arg1.avoid then
+                if not AtlasComboMine(r85, __up[8][1], r60.Plane) then -- fuzz bomb on the other side
+                    _pc = 10901751
+                elseif arg1.avoid then
                     _pc = 10901720
                 else
                     _pc = 10901767
@@ -74299,8 +74301,8 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
 end
 -- ===== End Auto Glitter =====
 
--- ===== Added: Combo coconuts with Farm Near Position =====
--- With "Farm Near Position" on, only take combo coconuts on your side, so two alts don't chase the same one.
+-- ===== Added: Combo coconuts and fuzz bombs with Farm Near Position =====
+-- With "Farm Near Position" on, only take combo coconuts and fuzz bombs on your side, so two alts don't chase the same one.
 -- Left and Right each cover half of the field's long side (the same ends Atlas uses). Center covers the middle half.
 AtlasComboMine = function(farm, zone, coconut)
     if not farm or not farm.farmposenabled or not zone then return true end
@@ -74701,6 +74703,7 @@ AtlasPathSetup = function(o)
                 return false
             end
         end
+        if bucket == "fuzzbombs" and not AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = position }) then return false end
         if bucket == "combococonuts" then
             if not AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = position }) then return false end
             if active.alwaysCombo then return true end -- alts: anywhere in the field, or on their side with Farm Near Position
