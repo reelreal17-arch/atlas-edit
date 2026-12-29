@@ -76258,7 +76258,7 @@ AtlasRedSetup = function(o)
         local wanted = o.tokenIds and o.tokenIds[1] and o.tokenIds[1].autofarm
         for token, value in pairs(o.state[1].tokenlink or {}) do -- Token Link picks up every token on the field
             local spot = spotOf(token, value)
-            if spot and not hold and plan ~= "wait" and (b.star and nearX(spot, b, 30) or not b.star and fromPrecise(spot) <= 20) then consider(token, spot, b.star and 35 or 14, 0, 3.5, true) end
+            if spot and nearX(spot, b, 30) and (b.star or not hold and plan ~= "wait" or plan ~= "wait" and AtlasRed.startsStar()) then consider(token, spot, 35, 0, 3.5, true) end
         end
         for token in pairs(o.state[1].tokens or {}) do
             local id = tokenId(token)
@@ -76447,7 +76447,7 @@ AtlasRedSetup = function(o)
         end
         return best, bestTime or 0
     end
-    -- "mark" = only the farthest, "full" = all three, "cash" = all three and stand on the last one for the shot, "leave" = none
+    -- "mark" = only the farthest, "full" = all three, "leave" = none
     -- Targets can overlap. Where on the purple one can it stand without touching the others? nil if nowhere.
     local function purpleOnly(g, purple)
         local best, bestRoom
@@ -76462,6 +76462,11 @@ AtlasRedSetup = function(o)
             end
         end
         return best
+    end
+    AtlasRed.startsStar = function()
+        local boosts = 0
+        for token in pairs(o.state[1].tokens or {}) do if BOOST[tokenId(token)] then boosts = boosts + 1 end end
+        return (count.star or 0) + boosts >= 30
     end
     AtlasRed.decide = function(g, from, speed, b, bag, held)
         local now, first = os.clock(), math.huge
@@ -76491,7 +76496,6 @@ AtlasRedSetup = function(o)
             end
         end
         local waiting = not complete and not markTarget and not otherTouched -- the purple one is still to come
-        local cashAt = settings().cashat
         local lineUp = b.morph or b.inspire > 0
         local gap = math.clamp((AtlasRed.targetGap or 8) * 1.4 + 2, 8, 25)
         if b.star then
@@ -76511,9 +76515,7 @@ AtlasRedSetup = function(o)
             if canMark and held < 3 then return "mark" end
             local x, star = settings().xflame and count.xflame or 0, count.star or 0
             if canFull and x >= 16 and star >= 8 then -- it picks up every token, so only when that starts the star too
-                local boosts = 0
-                for token in pairs(o.state[1].tokens or {}) do if BOOST[tokenId(token)] then boosts = boosts + 1 end end
-                if star + boosts < 30 then return canMark and "mark" or "leave" end
+                if not AtlasRed.startsStar() then return canMark and "mark" or "leave" end
             end
             if count.star ~= nil and canMark then return "mark" end
             if count.star ~= nil and waiting then return "wait" end
@@ -76700,11 +76702,8 @@ AtlasRedSetup = function(o)
         local cfg = settings()
         return cfg and cfg.enabled and AtlasRed.fields[o.name[1]] and o.zone[1] ~= nil
     end
-    -- Flame Heat has to be full in a star and right before one
-    local function saveHeat(b) return b.star or (count.star or 0) >= 22 end
-    -- Lit targets get shot at. While heat matters, be off all of them by then.
+    -- Lit targets get shot at, and being shot uses up all Flame Heat. So it touches them and gets off, always.
     local function stepOff(goal, root, b)
-        if not saveHeat(b) then return goal end
         local now, clearOf = os.clock(), DISK + 1.6
         for _ = 1, 2 do
             for _, g in pairs(groups) do
@@ -76782,9 +76781,7 @@ AtlasRedSetup = function(o)
                             if not t.touched and (g.plan ~= "mark" or t.mark) then open = true end
                         end
                         if #g.list < 3 and g.plan ~= "mark" and os.clock() - g.made < 1.5 then open = true end
-                        -- Standing on the purple one when it's shot also empties the bag, so with a full bag it stays there
-                        local stay = g.plan == "mark" and purple and purple.touched and not saveHeat(b) and os.clock() < (purple.ends or g.ends) and (bag >= settings().cashat)
-                        if open or stay or g.plan == "cash" then group = g end
+                        if open then group = g end
                     end
                 end
             end
@@ -76807,7 +76804,7 @@ AtlasRedSetup = function(o)
                         if t.mark then
                             local at = t.stand or t.spot
                             if t.touched and flat(at, root.Position) < 1 then circle = at else aim = at end
-                            doing = t.touched and "Precise Mark + emptying the bag" or "Getting a Precise Mark"
+                            doing = "Getting a Precise Mark"
                         end
                     end
                     onTarget = true
@@ -76815,10 +76812,8 @@ AtlasRedSetup = function(o)
                     local route = fullRoute(group, root.Position, speed)
                     if route[1] then
                         aim, group.last = route[1].spot, route[1].spot
-                    elseif group.last and not (saveHeat(b) and #group.list >= 3) then
-                        circle = group.last -- all three are lit: stay on this one until it shoots
                     end
-                    if aim or circle then doing = group.plan == "cash" and "Cashing in" or "All 3 targets" end
+                    if aim or circle then doing = "All 3 targets" end
                 end
             end
 
@@ -76948,7 +76943,7 @@ AtlasRedSetup = function(o)
                         if not t.touched and (t.ends or group.ends) - os.clock() > 0.4 and (group.plan ~= "mark" or t.mark) then lighting = true end
                     end
                 end
-                if lighting and saveHeat(b) then -- the next one overlaps one that's about to be shot: too late for it
+                if lighting then -- the next one overlaps one that's about to be shot: too late for it
                     for _, g in pairs(groups) do
                         for _, t in ipairs(g.list) do
                             local left = (t.ends or g.ends) - os.clock()
@@ -76993,7 +76988,6 @@ AtlasRedMenu = function(folder, configCell)
     folder.AddSwitch("Show Status On Screen", nil, "redmain", "overlay")
     folder.AddSwitch("Work On Blooms", nil, "redmain", "blooms")
     folder.AddSwitch("Save Smileys For The Star", nil, "redmain", "smileys")
-    folder.AddSlider("Empty Bag On Targets At (bag %, not in a star)", nil, 10, 100, "redmain", "cashat")
     local env = (getgenv and getgenv()) or _G
     if env.AtlasRedGui then pcall(function() env.AtlasRedGui:Destroy() end) end
     local screen
