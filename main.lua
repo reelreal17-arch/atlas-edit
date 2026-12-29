@@ -75754,6 +75754,18 @@ AtlasRedSetup = function(o)
         local zone = o.zone[1]
         local list = {}
         for spot in pairs(flames) do table.insert(list, spot) end
+        -- Blooms pop from pollen collected around them, and their petals are some of the best buffs in a boost
+        local blooms = {}
+        if settings().blooms then
+            pcall(function()
+                for _, plant in ipairs(workspace.Happenings.PoppablePlants:GetChildren()) do
+                    local stem = plant:FindFirstChild("Stem")
+                    if stem and math.abs(stem.Position.X - zone.Position.X) < zone.Size.X / 2 and math.abs(stem.Position.Z - zone.Position.Z) < zone.Size.Z / 2 then
+                        table.insert(blooms, stem.Position)
+                    end
+                end
+            end)
+        end
         local flameWorth = b.star and 0.4 or b.heat < 0.5 and 0.25 or 0.08
         local most = b.star and 30 or 8
         local halfX, halfZ = zone.Size.X / 2 - 4, zone.Size.Z / 2 - 4
@@ -75767,6 +75779,10 @@ AtlasRedSetup = function(o)
                     if d <= FLAME_REACH ^ 2 then near, spread = near + 1, spread + d end
                 end
                 score = score + math.min(near, most) * flameWorth - (near > 0 and spread / near / 4000 or 0)
+                for _, bloom in ipairs(blooms) do
+                    local d = (bloom.X - x) ^ 2 + (bloom.Z - z) ^ 2
+                    if d <= 196 then score = score + 1.5 break end -- close enough to work on it, never worth more than a Precise Mark
+                end
                 score = score - math.sqrt((x - root.Position.X) ^ 2 + (z - root.Position.Z) ^ 2) * 0.012
                 local out = math.sqrt((x - zone.Position.X) ^ 2 + (z - zone.Position.Z) ^ 2)
                 score = score - (mode == "ready" and math.max(0, out - 15) * 0.15 or out * 0.004)
@@ -75794,7 +75810,7 @@ AtlasRedSetup = function(o)
         local zone = o.zone[1]
         local best, bestScore = nil, 0
         local anyMark = next(marks) ~= nil
-        local function consider(key, spot, value, wait, reach, big)
+        local function consider(key, spot, value, wait, reach, big, stray)
             if skipped[key] and os.clock() < skipped[key] then return end
             if math.abs(spot.X - zone.Position.X) > zone.Size.X / 2 or math.abs(spot.Z - zone.Position.Z) > zone.Size.Z / 2 then return end
             if anyMark and not big then
@@ -75803,11 +75819,11 @@ AtlasRedSetup = function(o)
                     -- just outside a mark is fine, further away isn't worth leaving for
                     local edge = math.huge
                     for _, m in pairs(marks) do edge = math.min(edge, flat(m.spot, spot) - m.radius) end
-                    if edge > 2 then return end
+                    if edge > (stray or 2) then return end
                     value = value * 0.6
                 end
             end
-            if b.star and not big and home and flat(spot, home) > FLAME_REACH then return end
+            if b.star and not big and home and flat(spot, home) > FLAME_REACH + (stray or 0) / 2 then return end
             local score = value / (flat(spot, root.Position) / speed + wait + 0.15)
             if score > bestScore then best, bestScore = { key = key, spot = spot, wait = wait, reach = reach }, score end
         end
@@ -75828,7 +75844,7 @@ AtlasRedSetup = function(o)
         end
         for key, value in pairs(o.state[1].petals or {}) do
             local spot = spotOf(key, value)
-            if spot then consider(key, spot, 4, 0, 4) end
+            if spot then consider(key, spot, 7, 0, 4, false, 14) end -- petals are worth a short step out of the marks
         end
         local saving = AtlasRed.smileyWaiting -- leave them for the Smiley, each one makes it stronger
         for id, d in pairs(digital) do
@@ -76106,6 +76122,7 @@ AtlasRedMenu = function(folder, configCell)
     end
     folder.AddSwitch("Time X-Flame With Scorching Star", nil, "redmain", "xflame")
     folder.AddSwitch("Go For Targets And Precise Marks", nil, "redmain", "precise")
+    folder.AddSwitch("Work On Blooms", nil, "redmain", "blooms")
     folder.AddSwitch("Save Smileys For The Star", nil, "redmain", "smileys")
     folder.AddSlider("Cash In On Line Ups At (bag %)", nil, 10, 100, "redmain", "cashat")
     local env = (getgenv and getgenv()) or _G
@@ -76589,7 +76606,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
-        _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, cashat = 60 }
+        _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, blooms = true, cashat = 60 }
         _C[221][1].convertfield = {
             enabled = false,
             bamboo1 = 55, bamboo2 = 57, bamboo3 = 57, bamboo4 = 57,
