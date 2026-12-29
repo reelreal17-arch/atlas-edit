@@ -74403,6 +74403,7 @@ end
 -- Points are 0 to 1 across the field, read off top-down pictures: x = left to right, y = top to bottom.
 -- Plates are studs from the picture's top left corner: 8 small squares that all start and end on the middle spot.
 -- look = the way the tool always points, in the picture (x right, y down).
+-- side = no path at all: farm like normal, but only inside this part of the field (left, top, right, bottom).
 AtlasPathFields = {
     -- "standard": picture right = +X, down = +Z.   "turned": picture right = +Z, up = +X.
     { name = "Pine Tree Forest", key = "pine", view = "standard", default = "Tadskirt Pinetree", patterns = {
@@ -74410,6 +74411,7 @@ AtlasPathFields = {
             points = { { .08, .77 }, { .74, .77 }, { .78, .10 }, { .64, .13 }, { .64, .68 }, { .60, .84 }, { .08, .84 } },
             nogo = { { 0, 0, .52, .42 } },
         },
+        ["Main One Side"] = { face = true, look = { 0, 1 }, side = { 0, 0, 1, .5 } },
         ["Main Pinetree"] = {
             face = true,
             plates = { { 20, 20 }, { 48, 20 } }, -- the second one is only used with "Second Plate Spot" on
@@ -74421,6 +74423,7 @@ AtlasPathFields = {
         ["Tadskirt Bamboo"] = { alwaysCombo = true,
             points = { { .14, .85 }, { .72, .85 }, { .73, .31 }, { .84, .33 }, { .84, .84 }, { .74, .92 }, { .14, .92 } },
         },
+        ["Main One Side"] = { face = true, look = { 0, -1 }, side = { 0, .5, 1, 1 } },
         ["Main Bamboo"] = {
             face = true,
             look = { 0, -1 }, -- away from the edge, straight out into the field
@@ -74435,6 +74438,7 @@ AtlasPathFields = {
         ["Tadskirt Blue Flower"] = { alwaysCombo = true,
             points = { { .13, .30 }, { .13, .94 }, { .78, .94 }, { .78, .88 }, { .24, .88 }, { .24, .59 }, { .22, .30 } },
         },
+        ["Main One Side"] = { face = true, look = { 0, -1 }, side = { 0, .5, 1, 1 } },
         ["Main Blue Flower"] = {
             face = true,
             look = { 0, -1 }, -- away from the edge, straight out into the field
@@ -74511,6 +74515,19 @@ AtlasPathSetup = function(o)
             halfX = zone.Size.X / 2, halfZ = zone.Size.Z / 2 }
         local hx, hz = zone.Size.X / 2 - EDGE, zone.Size.Z / 2 - EDGE
         local source = pattern.plates and platePoints(zone, info, pattern, cfg.platesize, cfg.plateout, cfg.platesecond) or pattern.points
+        if pattern.side then
+            local s = pattern.side
+            source = { { s[1], s[2] }, { s[3], s[2] }, { s[3], s[4] }, { s[1], s[4] } } -- only drawn by "Show Path"
+            local ax, az = toWorld(zone, info.view, s[1], s[2])
+            local bx, bz = toWorld(zone, info.view, s[3], s[4])
+            -- Stop 2 studs before the middle line, so running speed doesn't carry it over
+            local function inner(v, half) return math.abs(v) < half - 1 and 2 or 0 end
+            local x1, x2, z1, z2 = math.min(ax, bx), math.max(ax, bx), math.min(az, bz), math.max(az, bz)
+            path.side = {
+                minX = zone.Position.X + x1 + inner(x1, zone.Size.X / 2), maxX = zone.Position.X + x2 - inner(x2, zone.Size.X / 2),
+                minZ = zone.Position.Z + z1 + inner(z1, zone.Size.Z / 2), maxZ = zone.Position.Z + z2 - inner(z2, zone.Size.Z / 2),
+            }
+        end
         for i, p in ipairs(source) do
             local dx, dz = toWorld(zone, info.view, p[1], p[2])
             path.points[i] = Vector3.new(
@@ -74546,6 +74563,11 @@ AtlasPathSetup = function(o)
 
     -- Distance from a spot to the path, and the point that closest part of the path leads to
     local function pathDistance(path, x, z)
+        if path.side then -- how far outside its side (0 = inside)
+            local s = path.side
+            local ex, ez = math.max(s.minX - x, x - s.maxX, 0), math.max(s.minZ - z, z - s.maxZ, 0)
+            return math.sqrt(ex * ex + ez * ez), 1
+        end
         local best, nextIndex = math.huge, 1
         local points = path.points
         for i = 1, #points do
@@ -74569,6 +74591,9 @@ AtlasPathSetup = function(o)
         end
         return true
     end
+
+    -- How far off the path things may be. One Side patterns never go past the line.
+    local function leashOf(path) return path.side and 0 or settings().leash end
 
     ------------------------------------------------ what the collector is allowed to see
     local BUCKETS = {
@@ -74640,7 +74665,7 @@ AtlasPathSetup = function(o)
             if active.alwaysCombo then return true end -- alts: anywhere in the field, or on their side with Farm Near Position
         end
         local cfg = settings()
-        if pathDistance(active, position.X, position.Z) > cfg.leash then return false end
+        if pathDistance(active, position.X, position.Z) > leashOf(active) then return false end
         if cfg.nogo then
             for _, r in ipairs(active.nogo) do
                 if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
@@ -74649,7 +74674,7 @@ AtlasPathSetup = function(o)
             end
         end
         local me = o.root().Position
-        if not straightOk(active, me, position, cfg.leash) then return false end
+        if not straightOk(active, me, position, active.side and 2.5 or cfg.leash) then return false end
         -- Alts keep moving forward. Things behind them get picked up when the loop comes back around.
         if heading then
             local hx, hz = heading.X - me.X, heading.Z - me.Z
@@ -74667,7 +74692,7 @@ AtlasPathSetup = function(o)
         if BUCKETS[bucket] == "tokens" then
             if returning then return false end
             local dx, dz = position.X - me.X, position.Z - me.Z
-            if dx * dx + dz * dz > cfg.reach * cfg.reach then return false end
+            if not active.side and dx * dx + dz * dz > cfg.reach * cfg.reach then return false end
             if not choice("All Tokens") and not isPriority(key) then return false end
         end
         return true
@@ -74694,6 +74719,7 @@ AtlasPathSetup = function(o)
             local kind = TOGGLES[key]
             if key == "farmcombococonuts" and active and active.alwaysCombo then return true end
             if key == "comboamount" and active and active.alwaysCombo then return 0 end -- no combo limit for alts
+            if kind == "Precise" and active and active.side then return false end -- targets can be across the line
             if kind then return choice(kind) end
             return o.config[1].autofarm[key]
         end,
@@ -74913,7 +74939,7 @@ AtlasPathSetup = function(o)
             for _, balloon in ipairs(workspace.Balloons.FieldBalloons:GetChildren()) do
                 local owner, body = balloon:FindFirstChild("PlayerName"), balloon:FindFirstChild("BalloonBody")
                 if owner and body and owner.Value == myName then
-                    if pathDistance(path, body.Position.X, body.Position.Z) < settings().leash + 8 then
+                    if pathDistance(path, body.Position.X, body.Position.Z) < leashOf(path) + 8 then
                         table.insert(list, body.Position)
                     end
                 end
@@ -74921,8 +74947,30 @@ AtlasPathSetup = function(o)
         end)
         return list
     end
+    -- One Side patterns have no path: walk to a random spot on that side, under a balloon if there is one
+    local function wander(path, from)
+        local s, spot = path.side, nil
+        local balloons = settings().balloons and myBalloons(path) or {}
+        for _ = 1, 12 do
+            local x, z
+            if #balloons > 0 then
+                local b = balloons[math.random(#balloons)]
+                x, z = b.X + (math.random() * 2 - 1) * 12, b.Z + (math.random() * 2 - 1) * 12
+            else
+                x, z = s.minX + math.random() * (s.maxX - s.minX), s.minZ + math.random() * (s.maxZ - s.minZ)
+            end
+            spot = Vector3.new(math.clamp(x, s.minX + EDGE, s.maxX - EDGE), path.center.Y, math.clamp(z, s.minZ + EDGE, s.maxZ - EDGE))
+            if (spot.X - from.X) ^ 2 + (spot.Z - from.Z) ^ 2 > 64 then break end -- not right where it already is
+        end
+        return spot
+    end
+    local function pointAt(path, index) return path.side and path.wander or path.points[index] end
     -- Next point on the path. Mains skip points that aren't under one of your balloons.
     local function nextPoint(path, index, from)
+        if path.side then
+            path.wander = wander(path, from)
+            return 1
+        end
         local count = #path.points
         if path.face and not path.plate and settings().balloons then
             local balloons = myBalloons(path)
@@ -75009,7 +75057,7 @@ AtlasPathSetup = function(o)
             if not ball.Parent then
                 balls[ball] = nil
             elseif spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ then
-                local fine = true
+                local fine = not path.side or pathDistance(path, spot.X, spot.Z) == 0
                 for _, r in ipairs(settings().nogo and path.nogo or {}) do
                     if spot.X >= r.minX and spot.X <= r.maxX and spot.Z >= r.minZ and spot.Z <= r.maxZ then fine = false end
                 end
@@ -75041,6 +75089,9 @@ AtlasPathSetup = function(o)
             end
             for _, r in ipairs(settings().nogo and path.nogo or {}) do -- rolling into an X area: wait for it to come back
                 if aimX >= r.minX and aimX <= r.maxX and aimZ >= r.minZ and aimZ <= r.maxZ then aimX, aimZ = spot.X, spot.Z end
+            end
+            if path.side then
+                aimX, aimZ = math.clamp(aimX, path.side.minX, path.side.maxX), math.clamp(aimZ, path.side.minZ, path.side.maxZ)
             end
             last, lastTime = { ball = ball, spot = spot }, os.clock()
             busyUntil = os.clock() + 8
@@ -75080,7 +75131,11 @@ AtlasPathSetup = function(o)
     end
     -- Where to stand to pop the most bubbles for the least walking, without leaving the balloons
     local function findBubble(path, root)
-        if not path.face or not settings().popstar or not starUp() or starFull() then return nil end
+        if not path.face or not settings().popstar then return nil end
+        local up = starUp()
+        if up and starFull() then return nil end
+        -- Popping bubbles is also what charges the next star. One Side patterns do that too, with the ones close by.
+        if not up and not path.side then return nil end
         local now = os.clock()
         if now - shadeAt > 0.2 then shade, shadeAt = myBalloons(path), now end
         local speed = math.max(o.humanoid().WalkSpeed, 8)
@@ -75093,7 +75148,8 @@ AtlasPathSetup = function(o)
                     bubbleSeen[id] = bubbleSeen[id] or now
                 end
                 local left = type(value) == "table" and value.End and value.End - now or BUBBLE_LIFE - (now - (bubbleSeen[id] or now))
-                if left > 0 and (bubbleTries[id] or 0) < 2 then
+                local near = up or (spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2 < 625
+                if left > 0 and near and (bubbleTries[id] or 0) < 2 then
                     table.insert(list, { id = id, spot = spot, left = left, worth = type(value) == "table" and value.Gold and 1.5 or 1 })
                 end
             end
@@ -75125,6 +75181,7 @@ AtlasPathSetup = function(o)
                 local move = length > 0 and math.min(bubbleTries[b.id] and pop / 2 or pop, length) / length or 0 -- didn't pop from there: get closer
                 local x, z = b.spot.X + dx * move, b.spot.Z + dz * move
                 local fine = math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
+                if path.side and pathDistance(path, x, z) > 0 then fine = false end
                 for _, r in ipairs(fine and settings().nogo and path.nogo or {}) do
                     if x >= r.minX and x <= r.maxX and z >= r.minZ and z <= r.maxZ then fine = false end
                 end
@@ -75296,7 +75353,8 @@ AtlasPathSetup = function(o)
             walk.id, walk.index, walk.resume = path.id, nextIndex, nil
             if path.plate then walk.index = 1 end -- plates always start on the middle spot
         end
-        local target = path.points[walk.index]
+        if path.side and not path.wander then nextPoint(path, 1, root.Position) end
+        local target = pointAt(path, walk.index)
         local function flat(point)
             return math.sqrt((point.X - root.Position.X) ^ 2 + (point.Z - root.Position.Z) ^ 2)
         end
@@ -75309,9 +75367,13 @@ AtlasPathSetup = function(o)
         -- Called after it left the path for something
         local function cameBack(leftAt)
             nextMove, walked, nextLook = 0, 0, 0
+            if path.side then -- no exact path to go back to
+                walk.resume, giveUp = nil, flat(target) / speed + 1.5
+                return
+            end
             if not path.face then -- alts just carry on forward
                 walk.resume, walk.index = nil, skipPassed(path, walk.index, root.Position)
-                target = path.points[walk.index]
+                target = pointAt(path, walk.index)
                 giveUp = flat(target) / speed + 1.5
                 return
             end
@@ -75337,7 +75399,7 @@ AtlasPathSetup = function(o)
             heading = not path.face and target or nil
             if not walk.resume and (flat(target) < 2.2 or walked > giveUp) then
                 walk.index = nextPoint(path, walk.index, root.Position)
-                target, walked, nextMove = path.points[walk.index], 0, 0
+                target, walked, nextMove = pointAt(path, walk.index), 0, 0
                 giveUp = flat(target) / speed + 1.5
             end
             if os.clock() >= nextMove then
@@ -75364,7 +75426,7 @@ AtlasPathSetup = function(o)
                 path.bad = path.bad or {}
                 path.bad[walk.index] = os.clock() + 60
                 walk.resume, walk.index = nil, nextPoint(path, walk.index, root.Position)
-                target, walked, nextMove = path.points[walk.index], 0, 0
+                target, walked, nextMove = pointAt(path, walk.index), 0, 0
                 giveUp = flat(target) / speed + 1.5
                 stuckTime = os.clock()
             elseif os.clock() - stuckTime > 0.4 then
