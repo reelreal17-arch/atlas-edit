@@ -65661,7 +65661,7 @@ Crypto_x100_9507 = function(__up)
                     if __up[1][1].puffshrooms.maintain then
                         if __up[2][1].PuffBlessing then
                             if not (__up[2][1].PuffBlessing.Text.Text ~= "x100") then
-                                if (__up[1][1].puffshrooms.startat or 90) / 180 < __up[2][1].PuffBlessing.Percent.Size.Y.Scale then -- was always 54 minutes
+                                if (__up[1][1].puffshrooms.refreshat or 3) / 180 < __up[2][1].PuffBlessing.Percent.Size.Y.Scale then -- was always 54 minutes
                                     return
                                 end
                             end
@@ -75829,7 +75829,7 @@ AtlasBSS_Main = function(...)
             priorityfields = false,
             rarity = "Common",
             maintain = false,
-            startat = 90,
+            refreshat = 3,
             mintime = 30,
             min = 1,
             max = 15,
@@ -140442,7 +140442,7 @@ AtlasBSS_Main = function(...)
                     _C[17][1] = "puffshrooms"
                     _C[18][1] = "maintain"
                     _C[11][1].AddSwitch(_C[15][1], _R[1], _C[17][1], _C[18][1])
-                    _C[11][1].AddSlider("Start Refreshing At (minutes left)", nil, 10, 175, "puffshrooms", "startat")
+                    _C[11][1].AddSlider("Start Refreshing At (minutes left)", nil, 1, 175, "puffshrooms", "refreshat")
                     _R[21] = { Left = true }
                     _C[15][1] = "Minimum Level"
                     _C[17][1] = 1
