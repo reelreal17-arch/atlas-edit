@@ -75595,8 +75595,8 @@ AtlasRedSetup = function(o)
     local PRECISE, INSPIRE = "8173559749", "2000457501"
 
     ------------------------------------------------ what's on the field, straight from the game's own events
-    local marks, flames, groups, count = {}, {}, {}, { xflame = nil, star = nil }
-    AtlasRed.data = { marks = marks, flames = flames, groups = groups, count = count }
+    local marks, flames, groups, digital, count = {}, {}, {}, {}, { xflame = nil, star = nil }
+    AtlasRed.data = { marks = marks, flames = flames, groups = groups, digital = digital, count = count }
 
     AtlasRed.onFX = function(name, d)
         if type(d) ~= "table" then return end
@@ -75652,10 +75652,26 @@ AtlasRedSetup = function(o)
             end
         end
     end
+    -- Digital Bee's tokens: stand on one until its ring fills. A Smiley sets off every other one at the same time.
+    local SMILEY = "5877939956"
+    local BEARS = { ["1472425802"] = true, ["1472580249"] = true, ["1472532912"] = true, ["2032949183"] = true,
+        ["1472491940"] = true, ["1489734171"] = true, ["1837410537"] = true }
+    AtlasRed.onDigital = function(d)
+        if type(d) ~= "table" or not d.ID or not d.Pos then return end
+        local id = tostring(d.Icon or ""):match("%d+") or ""
+        local lasts = 12
+        pcall(function() lasts = d.EndTime - workspace.ServerTime.Value end)
+        digital[d.ID] = { spot = d.Pos, kind = id == SMILEY and "smiley" or BEARS[id] and "bear" or "token", ends = os.clock() + math.clamp(lasts, 1, 60) }
+    end
+    AtlasRed.onDigitalGone = function(d)
+        local id = type(d) == "table" and d.ID or d
+        if id ~= nil then digital[id] = nil end
+    end
     local env = (getgenv and getgenv()) or _G
     for _, c in ipairs(env.AtlasRedEvents or {}) do pcall(function() c:Disconnect() end) end -- from an earlier run
     env.AtlasRedEvents = {}
-    for name, handler in pairs({ LocalFX = "onFX", StationEvent = "onStation", PlayerAbilityEvent = "onPassive" }) do
+    for name, handler in pairs({ LocalFX = "onFX", StationEvent = "onStation", PlayerAbilityEvent = "onPassive",
+        DupedTokenCreate = "onDigital", DupedTokenDestroy = "onDigitalGone" }) do
         local ok = pcall(function()
             table.insert(env.AtlasRedEvents, RS.Events[name].OnClientEvent:Connect(function(...)
                 if settings() and settings().enabled then AtlasRed[handler](...) end
@@ -75711,6 +75727,7 @@ AtlasRedSetup = function(o)
             pcall(function() if not m.model.Parent then gone = true end end)
             if gone then marks[id] = nil end
         end
+        for id, d in pairs(digital) do if now > d.ends then digital[id] = nil end end
         for spot, ends in pairs(flames) do if now > ends then flames[spot] = nil end end
         for id, g in pairs(groups) do if now > g.ends + 0.3 then groups[id] = nil end end
     end
@@ -75803,6 +75820,9 @@ AtlasRedSetup = function(o)
                 -- Star's up and X-Flame is nearly ready: a few battle tokens set it off, so those come first
                 local rush = settings().xflame and b.star and (count.xflame or 0) >= 17 and BATTLE[id]
                 if rush then value = value + 8 end
+                local bear = BEARS[id] == true
+                if bear then value = (b.star or (count.star or 0) >= 26) and not b.morph and 10 or 2 end -- morph is wasted before the star
+                rush = rush or bear and value == 10
                 if value > 0 then consider(token, token.Position, value, 0, 3.5, id == INSPIRE or rush) end -- otherwise it stays in the marks
             end
         end
@@ -75810,9 +75830,11 @@ AtlasRedSetup = function(o)
             local spot = spotOf(key, value)
             if spot then consider(key, spot, 4, 0, 4) end
         end
-        for key, value in pairs(o.state[1].dupedtokens or {}) do
-            local spot = spotOf(key, value)
-            if spot and not hold then consider(type(value) == "table" and value or key, spot, 4, 0.9, 3) end
+        local saving = AtlasRed.smileyWaiting -- leave them for the Smiley, each one makes it stronger
+        for id, d in pairs(digital) do
+            if d.kind ~= "smiley" and not hold and not saving and d.ends - os.clock() > flat(d.spot, root.Position) / speed + 1.2 then
+                consider(id, d.spot, d.kind == "bear" and 2 or 4, 1, 3)
+            end
         end
         return best
     end
@@ -75880,6 +75902,42 @@ AtlasRedSetup = function(o)
         return "leave" -- targets you skip turn into Red Boost tokens, which build the next star
     end
 
+    -- Smiley: the biggest payout there is, if the star has grown. Best with a bear morph or Inspire, and with
+    -- other digital tokens on the field. Returns where to stand, or nil to wait or if there isn't one.
+    AtlasRed.pickDigital = function(from, speed, b)
+        local now, smiley, bear, others = os.clock(), nil, nil, 0
+        for _, d in pairs(digital) do
+            local need = flat(d.spot, from) / speed + 1.3
+            if d.ends - now > need then
+                if d.kind == "smiley" and (not smiley or flat(d.spot, from) < flat(smiley.spot, from)) then smiley = d
+                elseif d.kind == "bear" and (not bear or flat(d.spot, from) < flat(bear.spot, from)) then bear = d end
+            end
+            if d.kind ~= "smiley" then others = others + 1 end
+        end
+        AtlasRed.smileyWaiting = false
+        local lineUp = b.morph or b.inspire > 0
+        if not smiley then
+            -- a digital bear on its own: use it once the star is going
+            if bear and b.star and b.starAge >= 8 and not b.morph then return bear end
+            return nil
+        end
+        local left = smiley.ends - now
+        local lastCall = left < flat(smiley.spot, from) / speed + 2.5
+        if b.star then
+            if bear and not b.morph and b.starAge >= 8 and left > flat(bear.spot, from) / speed + flat(bear.spot, smiley.spot) / speed + 3.5 then
+                AtlasRed.smileyWaiting = true
+                return bear -- morph first, then the Smiley
+            end
+            if lastCall or b.starAge >= 40 or b.starAge >= 15 and (lineUp or others >= 3) or b.starAge >= 25 then return smiley end
+            AtlasRed.smileyWaiting = true
+            return nil
+        end
+        if lastCall then return smiley end
+        AtlasRed.smileyWaiting = (count.star or 0) >= 15 -- a star is coming, save it
+        if AtlasRed.smileyWaiting then return nil end
+        return smiley
+    end
+
     -- Go to a spot without stepping on the targets it's leaving alone
     local function goAround(from, to, keepOff)
         for _, s in ipairs(keepOff) do
@@ -75914,7 +75972,7 @@ AtlasRedSetup = function(o)
         local turn = math.atan2(from.Z - middle.Z, from.X - middle.X) + math.rad(100)
         return Vector3.new(middle.X + math.cos(turn) * size, from.Y, middle.Z + math.sin(turn) * size)
     end
-    AtlasRed.stats = { mark = 0, full = 0, cash = 0, leave = 0 }
+    AtlasRed.stats = { mark = 0, full = 0, cash = 0, leave = 0, smiley = 0 }
     AtlasRed.status = "off"
 
     AtlasRed.active = function()
@@ -75960,7 +76018,17 @@ AtlasRedSetup = function(o)
                 end
             end
             local keepOff = leftAlone()
-            if group then
+            -- Smileys go before targets, unless it's already on the last target of a cash-in
+            local pick = settings().smileys and AtlasRed.pickDigital(root.Position, speed, b) or nil
+            if pick and not (group and group.plan == "cash" and group.ends - os.clock() < 1) then
+                if flat(pick.spot, root.Position) < 2 then circle = pick.spot else aim = pick.spot end
+                doing = pick.kind == "smiley" and "Smiley" or "Bear morph"
+                if pick.kind == "smiley" and circle and not pick.counted then
+                    pick.counted = true
+                    AtlasRed.stats.smiley = AtlasRed.stats.smiley + 1
+                end
+                keepOff = {}
+            elseif group then
                 if group.plan == "mark" then
                     for _, t in ipairs(group.list) do if t.mark then aim = t.spot end end
                     doing = "Precise Mark"
@@ -76009,7 +76077,7 @@ AtlasRedSetup = function(o)
             end
             AtlasRed.status = doing or "Waiting"
 
-            local goal = aim or circle and around(circle, root.Position, group and 1.2 or 2)
+            local goal = aim or circle and around(circle, root.Position, (group or pick) and 1.2 or 2)
             if goal then
                 if #keepOff > 0 then goal = goAround(root.Position, goal, keepOff) end
                 local hx, hz = zone.Size.X / 2, zone.Size.Z / 2
@@ -76038,6 +76106,7 @@ AtlasRedMenu = function(folder, configCell)
     end
     folder.AddSwitch("Time X-Flame With Scorching Star", nil, "redmain", "xflame")
     folder.AddSwitch("Go For Targets And Precise Marks", nil, "redmain", "precise")
+    folder.AddSwitch("Save Smileys For The Star", nil, "redmain", "smileys")
     folder.AddSlider("Cash In On Line Ups At (bag %)", nil, 10, 100, "redmain", "cashat")
     local env = (getgenv and getgenv()) or _G
     env.AtlasRedRun = (env.AtlasRedRun or 0) + 1
@@ -76055,7 +76124,7 @@ AtlasRedMenu = function(folder, configCell)
                 else
                     label.Text = "Red Main: " .. (AtlasRed.active() and AtlasRed.status or "not in Pepper Patch")
                 end
-                label2.Text = string.format("X-Flame %s/25 | Star %s/30 | %d mark %d full %d cash", tostring(c.xflame or "-"), tostring(c.star or "-"), s.mark, s.full, s.cash)
+                label2.Text = string.format("X-Flame %s/25 | Star %s/30 | %d mark %d full %d cash %d smile", tostring(c.xflame or "-"), tostring(c.star or "-"), s.mark, s.full, s.cash, s.smiley)
             end)
             task.wait(0.5)
         end
@@ -76520,7 +76589,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
-        _C[221][1].redmain = { enabled = false, xflame = true, precise = true, cashat = 60 }
+        _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, cashat = 60 }
         _C[221][1].convertfield = {
             enabled = false,
             bamboo1 = 55, bamboo2 = 57, bamboo3 = 57, bamboo4 = 57,
