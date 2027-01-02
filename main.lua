@@ -76572,7 +76572,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-D"
+    local BUILD = "1/2-E"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -78496,7 +78496,7 @@ AtlasLobsMenu = function(folder, configCell)
     folder.AddSwitch("Catch Every Lob", nil, "autolob", "every")
     folder.AddLabel("Or turn that off and pick them:")
     for _, kind in ipairs(AtlasLobKinds) do folder.AddSwitch(kind[1], nil, "autolob", kind[2]) end
-    folder.AddSwitch("Rage: Only Refresh When Almost Out", nil, "autolob", "ragerefresh")
+    folder.AddSwitch("Rage: Get 4x, Then Refresh When Almost Out", nil, "autolob", "ragerefresh")
     folder.AddSlider("Refresh Rage At (seconds left)", nil, 3, 30, "autolob", "rageat")
 
     env.AtlasLobRun = (env.AtlasLobRun or 0) + 1
@@ -78543,7 +78543,7 @@ AtlasLobsMenu = function(folder, configCell)
         local cfg = settings()
         return cfg.every ~= false or cfg[key] == true or key == "rage" and cfg.ragerefresh ~= false
     end
-    -- Rage lasts 45 seconds and every new one starts that over (and adds a stack, up to 4): no point in getting it early
+    -- Rage lasts 45 seconds and every new one starts that over (and adds a stack, up to 4): first up to 4x, then no point in getting it early
     local rageChecked, rageEnds, rageStacks = 0, 0, 0
     local function rage() -- server time it runs out (0 = not up), stacks
         if os.clock() - rageChecked > 0.15 then
@@ -78558,9 +78558,13 @@ AtlasLobsMenu = function(folder, configCell)
         return rageEnds, rageStacks
     end
     local function rageAt() return tonumber(settings().rageat) or 10 end
+    local function rageFine(at) -- at 4x, and not almost out yet at that time
+        local ends, stacks = rage()
+        return stacks >= 4 and ends - at > rageAt()
+    end
     L.rageDue = function() -- also used by the patterns: take a Rage token from the ground when it's almost out
         local cfg = settings()
-        return cfg.enabled == true and cfg.ragerefresh ~= false and rage() - workspace:GetServerTimeNow() <= rageAt()
+        return cfg.enabled == true and cfg.ragerefresh ~= false and not rageFine(workspace:GetServerTimeNow())
     end
 
     ------------------------------------------------ arcs
@@ -78803,8 +78807,7 @@ AtlasLobsMenu = function(folder, configCell)
                 ball.crowd = math.max(ball.crowd or 0, count)
                 local go = #ball.spots > 0
                 if go and ball.kind == "rage" and settings().ragerefresh ~= false then
-                    -- by the time this one comes down, will Rage be almost out?
-                    ball.fine = rage() - ball.spots[#ball.spots][1] > rageAt()
+                    ball.fine = rageFine(ball.spots[#ball.spots][1]) -- by the time this one comes down
                     if ball.fine then go = false end
                     ball.worth = 1.6 -- and then it goes before the others
                 end
