@@ -28,7 +28,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
 - Auto Lob (Farming > Lob Settings): catches the abilities your hive combos lob through the air. Works out where and when each one can be caught, picks the order that catches the most, and shows the catch rate plus the Haste you would need. Pick single kinds or all of them.
 - Puppy ball: mains now collect the Fetch token that makes the ball, keep track of whose turn it is, meet the ball where it's rolling to, and start refreshing Reindeer Guidance earlier.
-- Use Glider (Config > Movement): jumps, opens the Glider and flies the long parts when walking between places. Based on the glider movement of the newer Atlas. Never in a field.
+- Use Glider (Config > Movement): jumps, opens the Glider and flies the long parts when walking between places. Based on the glider movement of the newer Atlas. Only up to the Haste you pick (2x by default), and never in a field.
 
 `main.lua` is an unpacked copy of an older Atlas build. It does not get official Atlas updates.
 

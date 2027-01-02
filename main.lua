@@ -76570,7 +76570,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-A"
+    local BUILD = "1/2-B"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -78993,8 +78993,17 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
         end)
         return ok and name or nil
     end
+    G.haste = function()
+        local stacks = 0
+        pcall(function()
+            local tile = require(game:GetService("ReplicatedStorage").Gui.TileDisplay.BuffTile).GetBuffTile("Haste")
+            stacks = tile and tonumber(tile.Combo) or 0
+        end)
+        return stacks
+    end
     local function stats()
         if G.equipped() ~= "Glider" then return nil end
+        if G.haste() > (tonumber(o.config[1].vars.gliderhaste) or 2) then return nil end -- fast enough on foot
         local humanoid, root = o.humanoid(), o.root()
         local gravity = workspace.Gravity
         params.FilterDescendantsInstances = { root.Parent }
@@ -79138,7 +79147,9 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
                 local onFoot = {} -- the normal way there, for when it can't take off
                 for k = i + 1, landing do if spots[k].usable then table.insert(onFoot, spots[k].at) end end
                 table.insert(G.onFoot, onFoot)
-                table.insert(result, { Position = spots[i].at, Label = "" })
+                -- landed here from the last flight: go straight into the next one, no walking back to this spot
+                local previous = result[#result]
+                if not (previous and previous.Label == "Glide") then table.insert(result, { Position = spots[i].at, Label = "" }) end
                 table.insert(result, { Position = spots[landing].at, Label = "Glide" })
                 i = landing
             else
@@ -79172,8 +79183,16 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
             end
         end
         finish(result, path, spots, p)
+        G.after = {} -- where it goes after each landing, so it can already walk that way
+        for i, point in ipairs(result) do
+            local following = result[i + 1]
+            if point.Label == "Glide" and following and (following.Label == "" or following.Label == "Glide" or following.Label == "Jump" or following.Label == "Jump1") then
+                table.insert(G.after, { at = point.Position, following = following.Position })
+            end
+        end
         return result
     end
+    G.after = {}
     G.onFoot = {}
     G.route = function(start, path)
         local ok, result = pcall(route, start, path)
@@ -79190,10 +79209,15 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
             frame:Wait()
         end
     end
-    local function grounded(humanoid, seconds)
+    local function head(humanoid, root, aim) -- has to be said again every frame, or the game's own controls stop you
+        local way = Vector3.new(aim.X - root.Position.X, 0, aim.Z - root.Position.Z)
+        humanoid:Move(way.Magnitude > 1 and way.Unit or Vector3.new(0, 0, 0), false)
+    end
+    local function grounded(humanoid, root, seconds, aim) -- keeps walking while it waits
         local ends = os.clock() + seconds
         while not stopped(humanoid) and os.clock() < ends do
             if humanoid:GetState() == Enum.HumanoidStateType.Running or humanoid:GetState() == Enum.HumanoidStateType.RunningNoPhysics then return true end
+            head(humanoid, root, aim)
             frame:Wait()
         end
         return false
@@ -79219,7 +79243,7 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
         end
         return nil
     end
-    local function fly(humanoid, root, target, p, flight)
+    local function fly(humanoid, root, target, p, flight, following)
         local started = os.clock()
         local start = root.Position
         local direction = Vector3.new(target.X - start.X, 0, target.Z - start.Z).Unit
@@ -79231,7 +79255,7 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
             local offset = Vector3.new(target.X - position.X, 0, target.Z - position.Z)
             local elapsed = os.clock() - started
             if elapsed > MIN_OPEN and humanoid.FloorMaterial ~= Enum.Material.Air then break end
-            humanoid:Move(offset.Magnitude > 1 and offset.Unit or Vector3.new(0, 0, 0), false)
+            head(humanoid, root, following and closed and offset:Dot(direction) < 3 and following or target) -- almost down: on to the next part
             if not opened then
                 opening = opening or (elapsed >= flight.open and (offset.Magnitude < 0.1 or root.CFrame.LookVector:Dot(offset.Unit) > 0.97))
                 if opening then opened = toggle(humanoid, root, true) end
@@ -79248,15 +79272,17 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
     end
     G.fly = function(target)
         local humanoid, root = o.humanoid(), o.root()
-        local onFoot, flew
+        local onFoot, flew, following
+        for _, item in ipairs(G.after) do if item.at == target then following = item.following end end
         for _, list in ipairs(G.onFoot) do if list[#list] == target then onFoot = list end end
         local ok, problem = pcall(function()
-            if not grounded(humanoid, 2) then return end
+            if not grounded(humanoid, root, 2, target) then return end
             local p = stats()
             local flight = p and takeoff(humanoid, root, target, p)
             if flight then
-                flew = fly(humanoid, root, target, p, flight)
-                grounded(humanoid, 2)
+                flew = fly(humanoid, root, target, p, flight, following)
+                local past = following and flat(root.Position, following) <= flat(target, following) + 4
+                grounded(humanoid, root, 2, past and following or target)
             end
         end)
         if not ok then G.problem = tostring(problem) end
@@ -79268,6 +79294,8 @@ AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
                 walkTo(humanoid, root, onFoot[i], 4)
             end
         end
+        -- already past the landing spot: don't turn around for it
+        if flew and following and flat(root.Position, following) <= flat(target, following) + 4 and math.abs(root.Position.Y - target.Y) < 6 then return end
         if not stopped(humanoid) then walkTo(humanoid, root, target, 8) end
     end
 end
@@ -79545,7 +79573,7 @@ AtlasBSS_Main = function(...)
         _R[220] = game.PlaceId
         _C[2][1] = _R[207] + 84986776
         _C[221][1] = {}
-        _C[7][1] = { jumpshortcuts = false, cannon = false, glider = false }
+        _C[7][1] = { jumpshortcuts = false, cannon = false, glider = false, gliderhaste = 2 }
         _C[221][1].vars = _C[7][1]
         _C[7][1] = {
             enabled = false,
@@ -82230,7 +82258,7 @@ AtlasBSS_Main = function(...)
         _C[302][1] = Helper_Red_Cannon_9076({ { _R[251] }, { _R[232] }, _C[228], _C[235], { _R[213] }, { _R[263] }, { _R[301] }, _C[302] })
         _R[303] = fn_5757({ _C[223], _C[296], _C[2] })
         _R[304] = fn_2865({ _C[223], _C[297], _C[2] })
-        AtlasGlideSetup({ root = _R[224], humanoid = _R[225], shared = _C[223], jump = _R[250] })
+        AtlasGlideSetup({ root = _R[224], humanoid = _R[225], shared = _C[223], jump = _R[250], config = _C[221] })
         _C[298][1].Glide = AtlasGlide.fly
         _R[305] = Helper_arg2_9780({ { _R[225] }, { _R[249] }, _C[223], { _R[299] }, { _R[224] }, _C[221], { _R[251] }, { _R[213] }, _C[233], _C[298], { _R[216] }, { _R[250] } })
         _R[306] = Auth_rbxasset_textures_MouseL_4912({ { _R[251] }, _C[223], { _R[211] }, { _R[232] }, { _R[305] } })
@@ -144207,6 +144235,7 @@ AtlasBSS_Main = function(...)
                     _C[15][1] = "jumpshortcuts"
                     _C[11][1]("Use Jump Shortcuts", _R[13], "vars", _C[15][1])
                     _C[8][1].AddSwitch("Use Glider", nil, "vars", "glider")
+                    _C[8][1].AddSlider("Only Glide Up To Haste (x)", nil, 0, 10, "vars", "gliderhaste")
                     _C[8][1].AddLabel("Glider: wear the Glider. Flies between places, never in a field.")
                     _C[8][1].Toggle(true, true)
                     _C[11][1] = _C[8][1].AddButton
