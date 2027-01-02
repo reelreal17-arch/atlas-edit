@@ -26,7 +26,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/reelreal17-arch/atlas
 - Convert By Field Boost: pick the balloon convert time for 1x to 4x boosts in Bamboo, Pine Tree and Blue Flower
 - Red Main (Pepper Patch): gets 3 Precise Marks up before Scorching Star and keeps them up, times X-Flame and dark flames with it, stays in marks, saves Smileys and bear morphs, follows the normal Atlas farming switches for everything else, and shows its status on screen
 - Fixed parts that broke when this copy was unpacked: boost stack reading, Scorching Star and flame checks, and setting the target field
-- Auto Lob (Farming > Lob Settings): catches the abilities your hive combos lob through the air. Works out where and when each one can be caught, picks the order that catches the most, and shows the catch rate plus the Haste you would need. Pick single kinds or all of them.
+- Auto Lob (Farming > Lob Settings): catches the abilities your hive combos lob through the air. Works out where and when each one can be caught, picks the order that catches the most, and shows the catch rate plus the Haste you would need. Pick single kinds or all of them. Keeps farming while a lob is up and leaves at the last moment.
 - Puppy ball: mains now collect the Fetch token that makes the ball, keep track of whose turn it is, meet the ball where it's rolling to, and start refreshing Reindeer Guidance earlier.
 - Use Glider (Config > Movement): jumps, opens the Glider and flies the long parts when walking between places. Based on the glider movement of the newer Atlas. Only up to the Haste you pick (2x by default), and never in a field.
 

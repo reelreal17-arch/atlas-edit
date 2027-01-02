@@ -76570,7 +76570,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-B"
+    local BUILD = "1/2-C"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -78440,6 +78440,29 @@ AtlasLobs.hope = function(p, balls, box, now)
     end
     return best
 end
+-- Only one in the air: the catch that needs the least walking, as long as there is time to spare for it
+AtlasLobs.cheapest = function(p, ball, box, now, spare)
+    local best, least
+    local last = ball.spots[#ball.spots] and ball.spots[#ball.spots][1] or 0
+    for _, s in ipairs(ball.spots) do
+        if s[1] >= now and last - s[1] >= 0.35 then
+            local x, z = math.clamp(s[2], box.x1, box.x2), math.clamp(s[3], box.z1, box.z2)
+            if math.sqrt((x - s[2]) ^ 2 + (z - s[3]) ^ 2) < 1 then
+                local walk = math.max(math.sqrt((x - p.x) ^ 2 + (z - p.z) ^ 2) - ball.sure, 0)
+                if s[1] - now - walk / p.speed >= spare and (not least or walk < least - 0.5) then
+                    best, least = { ball = ball, t = s[1], x = s[2], z = s[3], sure = true }, walk
+                end
+            end
+        end
+    end
+    return best
+end
+-- Seconds it can keep farming before it has to leave for this catch
+AtlasLobs.slack = function(p, step, now)
+    local d = math.sqrt((step.x - p.x) ^ 2 + (step.z - p.z) ^ 2)
+    return step.t - now - math.max(d - (step.sure and step.ball.sure or 0), 0) / p.speed
+end
+AtlasLobs.SPARE = 0.2 -- leaves this much earlier than it has to, for turning around and lag
 -- Where to walk for the first catch of a plan. Inside its reach, on the side of the next one (or of where it came from).
 AtlasLobs.aim = function(step, after, x, z, home, now, box)
     local toX, toZ = home.x, home.z
@@ -78763,6 +78786,7 @@ AtlasLobsMenu = function(folder, configCell)
                 if go then table.insert(balls, ball) end
             end
             plan = L.plan({ x = px, z = pz, speed = speed }, balls, box, seen)
+            if #balls == 1 and plan[1] then plan[1] = L.cheapest({ x = px, z = pz, speed = speed }, balls[1], box, seen, holding and 0 or L.SPARE) or plan[1] end
             if not plan[1] then plan = { L.hope({ x = px, z = pz, speed = speed }, balls, box, seen) } end
         end
         local step = plan[1]
@@ -78771,11 +78795,13 @@ AtlasLobsMenu = function(folder, configCell)
         if seen > step.t then
             for _, s in ipairs(step.ball.spots) do if s[1] >= seen then step.x, step.z = s[2], s[3] break end end
         end
-        home = home or { x = px, z = pz }
         local ball = step.ball
         local gap = math.sqrt((step.x - px) ^ 2 + (step.z - pz) ^ 2)
         -- It comes down right here anyway: whatever it was doing can go on, as long as it stays close
         if holding ~= ball and gap <= ball.sure - 1 and seen <= step.t + 0.1 then return end
+        -- Not time to leave yet: keeps farming, no walking after it or standing under it while it's still up there
+        if holding ~= ball and L.slack({ x = px, z = pz, speed = speed }, step, seen) > L.SPARE then holding = nil return end
+        if holding == nil then home = { x = px, z = pz } end
         holding, ball.tried = ball, true
         local ax, az = L.aim(step, plan[2], px, pz, home, seen, box)
         local goal = Vector3.new(ax, root.Position.Y, az)
