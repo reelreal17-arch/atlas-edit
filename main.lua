@@ -74993,7 +74993,9 @@ AtlasPathSetup = function(o)
     -- Alts: Atlas's own "Priority Tokens" list, plus Token Link
     local function isPriority(token)
         local _, id = iconOf(token)
-        if active and active.face then return onMainList(id) end
+        if active and active.face then
+            return onMainList(id) or id == "1442700745" and AtlasLobs ~= nil and AtlasLobs.rageDue ~= nil and AtlasLobs.rageDue() -- Rage, when it's almost out
+        end
         local wanted = o.tokenIds[1].autofarm
         return id ~= nil and id ~= HONEY and (id == "1629547638" or (wanted and wanted[id] == true)) or false
     end
@@ -76570,7 +76572,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-C"
+    local BUILD = "1/2-D"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -78494,6 +78496,8 @@ AtlasLobsMenu = function(folder, configCell)
     folder.AddSwitch("Catch Every Lob", nil, "autolob", "every")
     folder.AddLabel("Or turn that off and pick them:")
     for _, kind in ipairs(AtlasLobKinds) do folder.AddSwitch(kind[1], nil, "autolob", kind[2]) end
+    folder.AddSwitch("Rage: Only Refresh When Almost Out", nil, "autolob", "ragerefresh")
+    folder.AddSlider("Refresh Rage At (seconds left)", nil, 3, 30, "autolob", "rageat")
 
     env.AtlasLobRun = (env.AtlasLobRun or 0) + 1
     local runId = env.AtlasLobRun
@@ -78537,7 +78541,26 @@ AtlasLobsMenu = function(folder, configCell)
     end
     local function wanted(key)
         local cfg = settings()
-        return cfg.every ~= false or cfg[key] == true
+        return cfg.every ~= false or cfg[key] == true or key == "rage" and cfg.ragerefresh ~= false
+    end
+    -- Rage lasts 45 seconds and every new one starts that over (and adds a stack, up to 4): no point in getting it early
+    local rageChecked, rageEnds, rageStacks = 0, 0, 0
+    local function rage() -- server time it runs out (0 = not up), stacks
+        if os.clock() - rageChecked > 0.15 then
+            rageChecked, rageEnds, rageStacks = os.clock(), 0, 0
+            pcall(function()
+                local tile = require(RS.Gui.TileDisplay.BuffTile).GetBuffTile("Rage")
+                if tile and tonumber(tile.TimerStart) and tonumber(tile.TimerDur) then
+                    rageEnds, rageStacks = tile.TimerStart + tile.TimerDur, tonumber(tile.Combo) or 1
+                end
+            end)
+        end
+        return rageEnds, rageStacks
+    end
+    local function rageAt() return tonumber(settings().rageat) or 10 end
+    L.rageDue = function() -- also used by the patterns: take a Rage token from the ground when it's almost out
+        local cfg = settings()
+        return cfg.enabled == true and cfg.ragerefresh ~= false and rage() - workspace:GetServerTimeNow() <= rageAt()
     end
 
     ------------------------------------------------ arcs
@@ -78735,6 +78758,7 @@ AtlasLobsMenu = function(folder, configCell)
         for id, ball in pairs(air) do
             if now > ball.ends + 0.6 then
                 air[id] = nil
+                if ball.fine then ball.counted = true end -- left it on purpose, that's not a miss
                 result(ball, false, ball.skipped or ball.tried and "got there too late" or "couldn't reach it in time")
                 L.replan = true
             end
@@ -78778,6 +78802,12 @@ AtlasLobsMenu = function(folder, configCell)
             for _, ball in pairs(air) do
                 ball.crowd = math.max(ball.crowd or 0, count)
                 local go = #ball.spots > 0
+                if go and ball.kind == "rage" and settings().ragerefresh ~= false then
+                    -- by the time this one comes down, will Rage be almost out?
+                    ball.fine = rage() - ball.spots[#ball.spots][1] > rageAt()
+                    if ball.fine then go = false end
+                    ball.worth = 1.6 -- and then it goes before the others
+                end
                 -- Happy with less than 100%: when it's above that, the far ones don't get chased
                 if go and want < 100 and good and good > want and ball ~= holding then
                     local s = ball.spots[1]
@@ -78886,7 +78916,9 @@ AtlasLobsMenu = function(folder, configCell)
         local _, humanoid = body()
         if not humanoid then return end
         if #recent < 12 then L.needText = "Needed Haste: after " .. 12 - #recent .. " more lobs" return end
-        local list = table.clone(recent)
+        local list = {}
+        for _, throw in ipairs(recent) do if not throw.ball.fine then table.insert(list, throw) end end
+        if #list < 6 then return end
         local slice = os.clock()
         local function rest() if os.clock() - slice > 0.004 then task.wait() slice = os.clock() end end
         local stacks = hasteNow()
@@ -78972,6 +79004,10 @@ AtlasLobsMenu = function(folder, configCell)
                 end
                 local now = rate()
                 local line = now and string.format("Lobs: %.0f%% caught (%d of %d)", now, stats.caught, stats.caught + stats.missed) or "Lobs: none thrown yet"
+                label.Text = L.problem and "Lobs: error " .. L.problem or line
+                local ends, stacks = rage()
+                local left = ends - serverNow()
+                if stats.kinds.rage and settings().ragerefresh ~= false then line = line .. (left > 0 and string.format(" | Rage x%d %ds", stacks, left) or " | Rage out") end
                 label.Text = L.problem and "Lobs: error " .. L.problem or line
                 label2.Text = L.needText or " "
                 show(settings().show ~= false and " " .. line .. "\n " .. (L.needText or "") or nil)
@@ -79783,7 +79819,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].wanted = 1
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
-        _C[221][1].autolob = { enabled = false, want = 100, show = true, every = true, inspire = true, buzz = true, buzzplus = true, blue = true, blueplus = true, red = true, redplus = true, honey = true, redboost = true, blueboost = true, whiteboost = true, focus = true, rage = true, inferno = true, pulse = true, glob = true, snowflake = true, treats = true, stinger = true, ability = true, other = true }
+        _C[221][1].autolob = { enabled = false, want = 100, ragerefresh = true, rageat = 10, show = true, every = true, inspire = true, buzz = true, buzzplus = true, blue = true, blueplus = true, red = true, redplus = true, honey = true, redboost = true, blueboost = true, whiteboost = true, focus = true, rage = true, inferno = true, pulse = true, glob = true, snowflake = true, treats = true, stinger = true, ability = true, other = true }
         _C[221][1].keepboost = { enabled = false, diceat = 8, glitterat = 3, backup = false }
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, blooms = true, overlay = true, prep = true, dark = true, darkat = 0, cashat = 60 }
