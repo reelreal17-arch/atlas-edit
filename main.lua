@@ -31820,7 +31820,6 @@ Helper_Tickets_4945 = function(__up)
                         return
                     end
                 end
-                r6 = 2345093219
                 if __up[2][1].toys.stackmethod == "Tickets" then
                     r29 = __up[3][1]
                     r30 = { Ticket = 25 }
@@ -31909,7 +31908,7 @@ Helper_Tickets_4945 = function(__up)
                 end
             elseif _pc == 13700081 then
                 r1 = pairs
-                r1, r2, r3 = r1(r6)
+                r1, r2, r3 = r1(__up[2][1].toys.stackselect)
                 r7 = 0
                 _tfor_fn[1], _tfor_st[1], _tfor_var[1] = __tfor_prep(r1, r2, r3)
                 _tfor_var[1] = _tfor_fn[1](_tfor_st[1], _tfor_var[1])
@@ -76611,7 +76610,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-G"
+    local BUILD = "1/2-H"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
