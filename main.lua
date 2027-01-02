@@ -9332,6 +9332,7 @@ end
 
 Crypto_Converting_hive_balloon_1838 = function(__up)
     return function()
+        AtlasLobs.farming(false)
         local _C11 = { nil }
         local _C13 = { nil }
         local r3, r4, r5, r6, r14
@@ -36389,6 +36390,7 @@ end
 
 Crypto_Meteor_Shower_Found_in_5428 = function(__up)
     return function()
+        AtlasLobs.farming(false)
         local _for_idx, _for_lim, _for_step = {}, {}, {}
         local _tfor_fn, _tfor_st, _tfor_var = {}, {}, {}
         local r2, r4, r5, r6, r7, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19
@@ -36730,6 +36732,7 @@ Crypto_Meteor_Shower_Found_in_5428 = function(__up)
                 if __up[1][1].face.shiftlock and not (AtlasPath.facing and AtlasPath.facing()) then
                     __up[46][1]:handleShiftLock(true)
                 end
+                AtlasLobs.farming(true) -- in the field: lobs may be caught now
                 if AtlasRed.step and AtlasRed.step() then -- Red Main
                     r4 = 10
                     return
@@ -57591,7 +57594,7 @@ Auth_Cloud_8510 = function(__up)
             elseif _pc == 13700477 then
                 r2 = __up[4][1]
                 r3 = bit32.bor(1377348471 - 4005442785, 0)
-                if r2.ReindeerFetch.Percent.Size.Y.Scale <= (__up[1][1].pathpatterns.guidanceat or 3) / 15 then
+                if r2.ReindeerFetch.Percent.Size.Y.Scale <= math.max(__up[1][1].pathpatterns.guidanceat or 10, 8) / 15 then
                     _pc = 13701100
                 else
                     _pc = 13700829
@@ -72700,6 +72703,7 @@ end
 
 Helper_arg2_9780 = function(__up)
     return function(arg1, arg2)
+        AtlasLobs.farming(false) -- walking somewhere
         local _tfor_fn, _tfor_st, _tfor_var = {}, {}, {}
         local r2, r3, r4, r5, r6, r7, r9, r10, r25, r28
         r2 = __up[1][1]()
@@ -72751,6 +72755,9 @@ Helper_arg2_9780 = function(__up)
                 r2 = error
                 r2("return", 0)
             end
+        end
+        if __up[6][1].vars.glider and AtlasGlide.route then
+            r7 = AtlasGlide.route(__up[5][1]().Position, r7)
         end
         r2 = ipairs
         r2, r3, r4 = r2(r7)
@@ -75189,7 +75196,7 @@ AtlasPathSetup = function(o)
         end
         return best
     end
-    local dupeWaiting -- set below
+    local dupeWaiting, ballUrgent -- set below
     local function grabPetals(path)
         local started, movedFrom, movedAt = os.clock(), nil, os.clock()
         while os.clock() - started < 8 do
@@ -75197,6 +75204,7 @@ AtlasPathSetup = function(o)
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
             local petal = findPetal(path, root)
             if not petal or (path.face and not petal.coconut and dupeWaiting(path, root)) then return end
+            if path.face and ballUrgent(path, root) then return end
             busyUntil = os.clock() + 8
             local spot = petal.spot
             AtlasWalk(humanoid, Vector3.new(spot.X, root.Position.Y, spot.Z))
@@ -75501,7 +75509,7 @@ AtlasPathSetup = function(o)
 
     ------------------------------------------------ playing with the puppy ball (mains)
     -- Finds the ball itself, so it doesn't matter if Atlas's own "Farm Puppy Ball" switch is on.
-    local balls, ballWait = {}, 0
+    local balls = {}
     local function noticeBall(thing)
         if thing.Name == "TennisBall" or thing.Name == "ReindeerBall" then balls[thing] = true end
     end
@@ -75521,68 +75529,161 @@ AtlasPathSetup = function(o)
         end)
         return ok and position or nil
     end
-    -- Reindeer Guidance: play until x10, then leave the ball alone until the buff is almost out
+    -- Reindeer Guidance: play until x10, then leave the ball alone until the buff needs it again. A new ball takes a minute
+    -- or two to show up and Puppy has to hit it 3 times, so starting with only a few minutes left is too late.
+    local function guidance() -- stacks, minutes left (0 = no buff)
+        local ok, stacks, left = pcall(function()
+            local buff = o.buffs[1].ReindeerFetch
+            return buff and (tonumber(buff.Text.Text:match("%d+")) or 1) or 0, buff and buff.Percent.Size.Y.Scale * 15 or 0
+        end)
+        if ok then return stacks, left end
+        return 0, 0
+    end
     local function guidanceFull()
         if settings().maintainball == false then return false end -- off: always play
-        local ok, full = pcall(function()
-            local buff = o.buffs[1].ReindeerFetch
-            return buff ~= nil and tonumber(buff.Text.Text:match("%d+")) == 10
-                and buff.Percent.Size.Y.Scale > (settings().guidanceat or 3) / 15
-        end)
-        return ok and full == true
+        local stacks, left = guidance()
+        return stacks >= 10 and left > math.max(settings().guidanceat or 10, 8)
     end
-    -- The closest ball in this field that isn't in an X area
-    local function findBall(path, root)
-        if not path.face or not settings().puppy or os.clock() < ballWait or guidanceFull() then return nil end
-        local best, bestSpot, bestDistance = nil, nil, math.huge
+    -- The rules of the ball: you touch it within 5 seconds or it's gone, then Puppy has 5 seconds, then you again.
+    -- Every kick makes the ball faster, rolling only makes it slower, so a jump in speed or a new direction = somebody just kicked it.
+    local BALL_TIME = 5
+    local tracks = setmetatable({}, { __mode = "k" })
+    AtlasPath.ballStats = { kicks = 0, lost = 0, balls = 0 }
+    local ballStats = AtlasPath.ballStats
+    local function watchBalls()
+        local now, root = os.clock(), o.root()
         for ball in pairs(balls) do
+            local t = tracks[ball]
             local spot = ball.Parent and ballSpot(ball)
             if not ball.Parent then
-                balls[ball] = nil
-            elseif spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ then
-                local fine = not path.side or pathDistance(path, spot.X, spot.Z) == 0
-                for _, r in ipairs(settings().nogo and path.nogo or {}) do
+                balls[ball], tracks[ball] = nil, nil
+                if t and t.played then ballStats.lost = ballStats.lost + 1 end
+            elseif not spot then
+            elseif not t then
+                tracks[ball] = { turn = "me", since = now, spot = spot, at = now, vx = 0, vz = 0, speed = 0, kick = now }
+                ballStats.balls = ballStats.balls + 1
+            elseif now - t.at >= 0.08 then
+                local dt = now - t.at
+                local vx, vz = (spot.X - t.spot.X) / dt, (spot.Z - t.spot.Z) / dt
+                local speed = math.sqrt(vx * vx + vz * vz)
+                local turned = math.sqrt((vx - t.vx) ^ 2 + (vz - t.vz) ^ 2) -- a change of direction counts too
+                if speed > 6 and speed < 400 and turned > math.max(t.speed * 0.5, 7) and now - t.kick > 0.3 then
+                    local mine = false
+                    if root then -- did it pass right by you?
+                        local dx, dz = spot.X - t.spot.X, spot.Z - t.spot.Z
+                        local along = math.clamp(((root.Position.X - t.spot.X) * dx + (root.Position.Z - t.spot.Z) * dz) / math.max(dx * dx + dz * dz, 0.01), 0, 1)
+                        mine = (t.spot.X + dx * along - root.Position.X) ^ 2 + (t.spot.Z + dz * along - root.Position.Z) ^ 2 < 25
+                    end
+                    -- right next to you on Puppy's turn: it came to you if it rolls your way, otherwise you touched it again
+                    if mine and t.turn == "puppy" then
+                        mine = (root.Position.X - spot.X) * vx + (root.Position.Z - spot.Z) * vz < 0
+                    end
+                    t.turn, t.since, t.kick = mine and "puppy" or "me", now, now
+                    if mine then t.played, t.duds, ballStats.kicks = true, 0, ballStats.kicks + 1 end
+                end
+                t.vx, t.vz, t.speed, t.spot, t.at = vx, vz, speed, spot, now
+            end
+        end
+    end
+    AtlasPath.watchBalls = watchBalls
+    -- The ball to go for now, where it is and how many seconds are left to touch it. Nothing while it's Puppy's turn.
+    local function findBall(path, root)
+        if not path.face or not settings().puppy or guidanceFull() then return nil end
+        local now = os.clock()
+        local anywhere = settings().ballanywhere ~= false
+        local best, bestSpot, bestDistance, bestLeft = nil, nil, math.huge, 0
+        for ball, t in pairs(tracks) do
+            local spot = ball.Parent and t.spot
+            -- Puppy should have had it by now: maybe a kick was missed, so go and look
+            local mine = t.turn == "me" or now - t.since > 3.2
+            if spot and mine and now > (t.rest or 0) and math.abs(spot.X - path.center.X) < path.halfX + 8 and math.abs(spot.Z - path.center.Z) < path.halfZ + 8 then
+                local fine = anywhere or not path.side or pathDistance(path, spot.X, spot.Z) == 0
+                for _, r in ipairs(not anywhere and settings().nogo and path.nogo or {}) do
                     if spot.X >= r.minX and spot.X <= r.maxX and spot.Z >= r.minZ and spot.Z <= r.maxZ then fine = false end
                 end
                 local d = (spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2
-                if fine and d < bestDistance then best, bestSpot, bestDistance = ball, spot, d end
+                if fine and d < bestDistance then
+                    best, bestSpot, bestDistance = ball, spot, d
+                    bestLeft = BALL_TIME - (now - t.since)
+                end
             end
         end
-        return best, bestSpot
+        return best, bestSpot, bestLeft
     end
-    -- Run into the ball, aiming a little ahead of it while it rolls
+    -- Where it can meet the rolling ball the soonest, and when
+    local function meetBall(t, root, speed)
+        local slow = 0.7 -- how fast it loses speed
+        for step = 0, 40 do
+            local time = step * 0.075
+            local roll = (1 - math.exp(-slow * time)) / slow
+            local x, z = t.spot.X + t.vx * roll, t.spot.Z + t.vz * roll
+            local d = math.sqrt((x - root.Position.X) ^ 2 + (z - root.Position.Z) ^ 2)
+            if d - 2 <= speed * time then return x, z, time end
+        end
+        local d = math.sqrt((t.spot.X - root.Position.X) ^ 2 + (t.spot.Z - root.Position.Z) ^ 2)
+        return t.spot.X, t.spot.Z, d / speed
+    end
+    -- Has to leave for it now, or the 5 seconds run out
+    ballUrgent = function(path, root)
+        local ball, _, left = findBall(path, root)
+        if not ball then return false end
+        local humanoid = o.humanoid()
+        local _, _, time = meetBall(tracks[ball], root, math.max(humanoid and humanoid.WalkSpeed or 16, 8))
+        return left - time < 2
+    end
+    AtlasPath.ballUrgent = function()
+        local path, root = current(), o.root()
+        return path and root and ballUrgent(path, root) or false
+    end
     local function chaseBall(path)
-        local started, last, lastTime, closest = os.clock(), nil, 0, math.huge
-        while os.clock() - started < 4 do
+        local started, touching, movedFrom, movedAt = os.clock(), nil, nil, os.clock()
+        while os.clock() - started < 6 do
             local root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then return end
-            if findPetal(path, root) then return end
-            local ball, spot = findBall(path, root)
-            if not ball then return end
-            local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
-            closest = math.min(closest, away)
-            if away < 1.5 or (closest < 4 and away > closest + 3) then -- kicked it
-                ballWait = os.clock() + 0.5
+            local ball = findBall(path, root)
+            if not ball then return end -- kicked (Puppy's turn), gone, or not needed
+            if findPetal(path, root) and not ballUrgent(path, root) then return end
+            local t, speed = tracks[ball], math.max(humanoid.WalkSpeed, 8)
+            local px, pz = root.Position.X, root.Position.Z
+            local away = math.sqrt((t.spot.X - px) ^ 2 + (t.spot.Z - pz) ^ 2)
+            if away < 2.5 then
+                touching = touching or os.clock()
+                if os.clock() - touching > 0.35 then -- stood in it and nothing was noticed: count it as touched
+                    t.turn, t.since, t.duds = "puppy", os.clock(), (t.duds or 0) + 1
+                    if t.duds >= 2 then t.rest = os.clock() + 15 end -- not your ball, or a dead one
+                    return
+                end
+            end
+            local x, z, time = meetBall(t, root, speed)
+            -- Time enough: come from the outside, so the kick sends it back into the field instead of out of it
+            local cx, cz = x - path.center.X, z - path.center.Z
+            if t.speed < 7 and (math.abs(cx) > path.halfX * 0.6 or math.abs(cz) > path.halfZ * 0.6) and BALL_TIME - (os.clock() - t.since) - time > 1.6 then
+                local length = math.max(math.sqrt(cx * cx + cz * cz), 0.1)
+                local outX, outZ = math.clamp(x + cx / length * 4.5, path.center.X - path.halfX, path.center.X + path.halfX), math.clamp(z + cz / length * 4.5, path.center.Z - path.halfZ, path.center.Z + path.halfZ)
+                -- not on that side yet
+                if (px - x) * cx + (pz - z) * cz < 0 and math.abs(outX - x) + math.abs(outZ - z) > 2.5 then
+                    -- around it, not through it
+                    local side = (px - x) * -cz + (pz - z) * cx >= 0 and 1 or -1
+                    if away < 7 then outX, outZ = x - cz / length * 5 * side + cx / length * 2, z + cx / length * 5 * side + cz / length * 2 end
+                    x, z = outX, outZ
+                end
+            else -- run through it, not just up to it
+                local dx, dz = x - px, z - pz
+                local length = math.max(math.sqrt(dx * dx + dz * dz), 0.1)
+                x, z = x + dx / length * 2, z + dz / length * 2
+            end
+            if not movedFrom or (root.Position - movedFrom).Magnitude > 1.5 or away < 3 then
+                movedFrom, movedAt = root.Position, os.clock()
+            elseif os.clock() - movedAt > 2 then
+                t.rest = os.clock() + 1 -- can't get there
                 return
+            elseif os.clock() - movedAt > 0.3 then
+                AtlasSidestep(humanoid, root.Position, Vector3.new(x, root.Position.Y, z))
             end
-            local aimX, aimZ = spot.X, spot.Z
-            if last and last.ball == ball and os.clock() > lastTime then
-                local ahead = math.min(away / math.max(humanoid.WalkSpeed, 8), 0.5) / (os.clock() - lastTime)
-                local moveX, moveZ = (spot.X - last.spot.X) * ahead, (spot.Z - last.spot.Z) * ahead
-                if moveX * moveX + moveZ * moveZ < 900 then aimX, aimZ = aimX + moveX, aimZ + moveZ end
-            end
-            for _, r in ipairs(settings().nogo and path.nogo or {}) do -- rolling into an X area: wait for it to come back
-                if aimX >= r.minX and aimX <= r.maxX and aimZ >= r.minZ and aimZ <= r.maxZ then aimX, aimZ = spot.X, spot.Z end
-            end
-            if path.side then
-                aimX, aimZ = math.clamp(aimX, path.side.minX, path.side.maxX), math.clamp(aimZ, path.side.minZ, path.side.maxZ)
-            end
-            last, lastTime = { ball = ball, spot = spot }, os.clock()
             busyUntil = os.clock() + 8
-            humanoid:MoveTo(Vector3.new(aimX, root.Position.Y, aimZ))
+            AtlasWalk(humanoid, Vector3.new(x, root.Position.Y, z))
             RunService.Heartbeat:Wait()
         end
-        ballWait = os.clock() + 1.5 -- couldn't reach it, go back to the pattern for a bit
     end
 
     ------------------------------------------------ building the Pop Star from under balloons (mains)
@@ -75813,17 +75914,38 @@ AtlasPathSetup = function(o)
 
     ------------------------------------------------ alts: Summon Frog tokens and dodging bubbles
     local FROG = "4528414666"
-    -- The closest Summon Frog token anywhere in the field (on their side with Farm Near Position)
+    -- Mains: the Fetch token, that's what makes a puppy ball. It's only there for 8 seconds.
+    local FETCH
+    local function fetchIcon()
+        if FETCH == nil then
+            FETCH = false
+            pcall(function() FETCH = game:GetService("ReplicatedStorage").Collectibles.Fetch.Icon.Texture:match("%d+") or false end)
+        end
+        return FETCH
+    end
+    local function ballUp() -- one in play right now? (nobody kicks it for 5 seconds = it's gone)
+        for ball, t in pairs(tracks) do
+            if ball.Parent and os.clock() - t.kick < 7 then return true end
+        end
+        return false
+    end
+    -- The closest Summon Frog token anywhere in the field (on their side with Farm Near Position), or Fetch for mains
     local function findFrog(path, root)
-        if path.face or not settings().frogs then return nil end
+        local want = FROG
+        if path.face then
+            want = settings().puppy and not guidanceFull() and not ballUp() and fetchIcon()
+            if not want then return nil end
+        elseif not settings().frogs then
+            return nil
+        end
         local best, bestDistance = nil, math.huge
         for token in pairs(o.state[1].tokens or {}) do
             local ok, spot = pcall(function()
-                if select(2, iconOf(token)) ~= FROG or tokenGone(token) then return nil end
+                if select(2, iconOf(token)) ~= want or tokenGone(token) then return nil end
                 return token.Position
             end)
             if ok and spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ
-                and AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot }) then
+                and (path.face or AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot })) then
                 local skip = false
                 for _, b in ipairs(blocked) do
                     if os.clock() < b.till and math.abs(b.x - spot.X) < 4 and math.abs(b.z - spot.Z) < 4 then skip = true end
@@ -76067,6 +76189,7 @@ AtlasPathSetup = function(o)
                 return
             end
             if dupeOver(duped.bucket, duped.key, duped.token) then break end
+            if not arrived and ballUrgent(path, root) then pending = duped return end
             if arrived and os.clock() - arrived > 6 then break end
             if arrived and os.clock() - arrived > 2 and not charging(duped.token) then break end -- it isn't working
             busyUntil = os.clock() + 8
@@ -76217,6 +76340,12 @@ AtlasPathSetup = function(o)
 
         while true do
             busyUntil = os.clock() + 8
+            if AtlasLobs and AtlasLobs.busy() then doing = "catching a lob" end
+            if AtlasLobs and AtlasLobs.wait() then -- stood back while it caught one
+                busyUntil = os.clock() + 8
+                nextMove, walked, gain.index, spotAt = 0, 0, nil, nil
+                if o.root() then stuckAt, stuckTime = o.root().Position, os.clock() end
+            end
             root, humanoid = o.root(), o.humanoid()
             if not root or not humanoid or humanoid.Health <= 0 or current() ~= path then break end
             speed = math.max(humanoid.WalkSpeed, 8)
@@ -76319,7 +76448,8 @@ AtlasPathSetup = function(o)
             if quiet then frog, prize, combo, duped = nil, nil, false, nil end
             local petal = findPetal(path, root)
             if petal and path.face and hurry(duped) and not petal.coconut then petal = nil end
-            doing = petal and (petal.coconut and "first combo coconut" or "petal") or frog and "frog token" or duped and "duped token" or prize and "priority token"
+            if ball and ballUrgent(path, root) then petal, frog, duped, prize, bubble, combo = nil, nil, nil, nil, nil, false end -- 5 seconds are almost over
+            doing = petal and (petal.coconut and "first combo coconut" or "petal") or frog and (path.face and "puppy ball token" or "frog token") or duped and "duped token" or prize and "priority token"
                 or bubble and "bubble" or ball and "puppy ball" or combo and "combo coconut" or quiet and "just walking"
                 or path.side and "farming its side" or "walking to point " .. walk.index
             if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
@@ -76337,9 +76467,9 @@ AtlasPathSetup = function(o)
                 elseif duped then
                     grabDuped(path, duped, around)
                 elseif prize then
-                    if grabToken(path, true, speed, function(at) return findDuped(path, at) or (os.clock() >= comboBlind and comboReady(path)) end) then restUntil, owed = os.clock() + 1, true end
+                    if grabToken(path, true, speed, function(at) return ballUrgent(path, at) or findDuped(path, at) or (os.clock() >= comboBlind and comboReady(path)) end) then restUntil, owed = os.clock() + 1, true end
                 elseif bubble then
-                    popBubbles(path, function(at) return findDuped(path, at) or (os.clock() >= restUntil and findToken(path, at, true) ~= nil) end)
+                    popBubbles(path, function(at) return ballUrgent(path, at) or findDuped(path, at) or (os.clock() >= restUntil and findToken(path, at, true) ~= nil) end)
                 else
                     chaseBall(path)
                 end
@@ -76440,7 +76570,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "12/29-E"
+    local BUILD = "1/2-A"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -76481,6 +76611,7 @@ AtlasPathSetup = function(o)
         task.wait(5)
         local atlasGui = _G.atlas
         while env.AtlasPathRun == runId and _G.atlas == atlasGui do
+            pcall(watchBalls)
             pcall(updateFacing)
             pcall(keepMoving)
             pcall(draw)
@@ -76533,6 +76664,7 @@ AtlasPathMenu = function(folder, configCell)
     }, nil, nil, "pathpatterns", "face")
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
+    folder.AddSwitch("Follow Puppy Ball Anywhere In Field", nil, "pathpatterns", "ballanywhere")
     folder.AddSwitch("Mains Build Pop Star Under Balloons", nil, "pathpatterns", "popstar")
     folder.AddSwitch("Alts Go For Summon Frog Tokens", nil, "pathpatterns", "frogs")
     folder.AddSwitch("Alts Dodge Bubbles", nil, "pathpatterns", "dodge")
@@ -77277,7 +77409,7 @@ AtlasRedSetup = function(o)
         if maintain.maintainball ~= false then
             local ok, full = pcall(function()
                 local buff = o.buffs[1].ReindeerFetch
-                return buff ~= nil and tonumber(buff.Text.Text:match("%d+")) == 10 and buff.Percent.Size.Y.Scale > (maintain.guidanceat or 3) / 15
+                return buff ~= nil and tonumber(buff.Text.Text:match("%d+")) == 10 and buff.Percent.Size.Y.Scale > math.max(maintain.guidanceat or 10, 8) / 15
             end)
             if ok and full then return nil end
         end
@@ -77814,6 +77946,10 @@ AtlasRedSetup = function(o)
         if os.clock() - touchedAt[token] > 0.4 then skipped[token] = os.clock() + 3 end
         return token
     end
+    AtlasRed.lobGoal = function(root, goal) -- catching a lob: around the targets, never through them
+        local spot = steer(root, goal, leftAlone())
+        return stepOff(spot or goal, root, AtlasRed.now)
+    end
     AtlasRed.step = function()
         if not AtlasRed.active() then letGo() return false end
         local began = os.clock()
@@ -78206,6 +78342,937 @@ AtlasRedMenu = function(folder, configCell)
 end
 -- ===== End Red Main =====
 
+-- ===== Added: Auto Lob =====
+-- Hive combos make bees throw ("lob") abilities through the air. The game tells this client the whole arc when one is thrown,
+-- and a lob can be caught from the top of its arc until it lands, within about 9 studs. So instead of walking to where it
+-- lands, this works out the earliest spot it can meet each ball, and the order that catches the most of them.
+AtlasLobKinds = { -- name, key, worth (only decides which one goes first when it can't get them all)
+    { "Inspire", "inspire", 1.4 }, { "Buzz Bomb", "buzz", 1 }, { "Buzz Bomb+", "buzzplus", 1.1 }, { "Blue Bomb", "blue", 1 },
+    { "Blue Bomb+", "blueplus", 1.1 }, { "Red Bomb", "red", 1 }, { "Red Bomb+", "redplus", 1.1 }, { "Honey Gift", "honey", 1 },
+    { "Red Boost", "redboost", 1 }, { "Blue Boost", "blueboost", 1 }, { "White Boost", "whiteboost", 1.1 }, { "Focus", "focus", 1 },
+    { "Rage", "rage", 1 }, { "Inferno", "inferno", 1.1 }, { "Pulse", "pulse", 1 }, { "Glob", "glob", 1 },
+    { "Snowflake", "snowflake", 1 }, { "Treats", "treats", 1 }, { "Stinger", "stinger", 1 },
+    { "Copied Ability Tokens", "ability", 1 }, { "Items And Anything Else", "other", 1 },
+}
+AtlasLobs = { farmUntil = 0 }
+AtlasLobs.farming = function(on) -- Atlas is farming in a field (not converting or walking somewhere)
+    AtlasLobs.farmUntil = on and os.clock() + 8 or math.min(AtlasLobs.farmUntil, os.clock() + 0.15)
+end
+AtlasLobs.busy = function() return false end
+AtlasLobs.wait = function() return false end
+
+------------------------------------------------ route planner (no game stuff in here)
+-- p: x, z, speed. box: the field (x1, x2, z1, z2). balls: { spots = { {t, x, z}, ... } in the order of time, reach, sure, worth }
+-- Gives back the order to catch them in: { ball, t, x, z, sure } with x, z = where the ball is at that moment
+AtlasLobs.meet = function(x, z, at, speed, ball, reach, box)
+    for _, s in ipairs(ball.spots) do
+        local time = s[1] - at
+        if time >= 0 then
+            local dx, dz = s[2] - x, s[3] - z
+            local d = math.sqrt(dx * dx + dz * dz)
+            local bx, bz = math.clamp(s[2], box.x1, box.x2), math.clamp(s[3], box.z1, box.z2)
+            local out = math.sqrt((bx - s[2]) ^ 2 + (bz - s[3]) ^ 2) -- a ball over the edge: from the edge it has to be in reach
+            if out <= reach then
+                local need = math.max(0, d - reach)
+                if out > 0 and need > 0 then need = math.min(need + out * 0.5, math.sqrt((bx - x) ^ 2 + (bz - z) ^ 2)) end
+                if need <= 0 or need / speed + 0.08 <= time then
+                    local part = d > 0.01 and need / d or 0
+                    return s, x + dx * part, z + dz * part
+                end
+            end
+        end
+    end
+    return nil
+end
+AtlasLobs.plan = function(p, balls, box, now)
+    local best, bestScore = {}, 0
+    local list = {}
+    for _, ball in ipairs(balls) do if #ball.spots > 0 then table.insert(list, ball) end end
+    -- with a lot of them in the air, only the ones that end first matter right now
+    table.sort(list, function(a, b) return a.spots[#a.spots][1] < b.spots[#b.spots][1] end)
+    while #list > 9 do table.remove(list) end
+    local width = #list <= 4 and 99 or 10
+    local rows = { { x = p.x, z = p.z, at = now, score = 0, used = {}, steps = {} } }
+    for _ = 1, #list do
+        local nextRows = {}
+        for _, row in ipairs(rows) do
+            for i, ball in ipairs(list) do
+                if not row.used[i] then
+                    local sure = true
+                    local s, x, z = AtlasLobs.meet(row.x, row.z, row.at, p.speed, ball, ball.sure, box)
+                    if not s then
+                        sure = false
+                        s, x, z = AtlasLobs.meet(row.x, row.z, row.at, p.speed, ball, ball.reach, box)
+                    end
+                    if s then
+                        local used, steps = {}, {}
+                        for k in pairs(row.used) do used[k] = true end
+                        for k, v in ipairs(row.steps) do steps[k] = v end
+                        used[i] = true
+                        table.insert(steps, { ball = ball, t = s[1], x = s[2], z = s[3], sure = sure })
+                        -- catching it counts most, then catching it early (more time left if something goes wrong)
+                        local left = ball.spots[#ball.spots][1] - s[1]
+                        local score = row.score + ball.worth * (sure and 1 or 0.6) + math.min(left, 1) * 0.06 - (s[1] - now) * 0.01
+                        table.insert(nextRows, { x = x, z = z, at = s[1], score = score, used = used, steps = steps })
+                        if score > bestScore then best, bestScore = steps, score end
+                    end
+                end
+            end
+        end
+        if #nextRows == 0 then break end
+        table.sort(nextRows, function(a, b) return a.score > b.score end)
+        while #nextRows > width do table.remove(nextRows) end
+        rows = nextRows
+    end
+    return best
+end
+-- Nothing can be reached for sure: run for the one it gets closest to, it may still work out (Haste, a bounce, a lucky turn)
+AtlasLobs.hope = function(p, balls, box, now)
+    local best, bestGap
+    for _, ball in ipairs(balls) do
+        for _, s in ipairs(ball.spots) do
+            if s[1] >= now then
+                local x, z = math.clamp(s[2], box.x1, box.x2), math.clamp(s[3], box.z1, box.z2)
+                local gap = math.sqrt((x - p.x) ^ 2 + (z - p.z) ^ 2) + math.sqrt((x - s[2]) ^ 2 + (z - s[3]) ^ 2) - ball.reach - p.speed * (s[1] - now)
+                if gap < 9 and (not bestGap or gap < bestGap) then best, bestGap = { ball = ball, t = s[1], x = s[2], z = s[3], sure = false }, gap end
+            end
+        end
+    end
+    return best
+end
+-- Where to walk for the first catch of a plan. Inside its reach, on the side of the next one (or of where it came from).
+AtlasLobs.aim = function(step, after, x, z, home, now, box)
+    local toX, toZ = home.x, home.z
+    if after then toX, toZ = after.x, after.z end
+    local dx, dz = toX - step.x, toZ - step.z
+    local d = math.sqrt(dx * dx + dz * dz)
+    local late = math.clamp((now - step.t) / 0.3, 0, 1) -- should have had it by now: go right under it
+    local off = math.min(d, math.max(0, (step.ball.sure - 2) * (1 - late)))
+    if not step.sure then off = 0 end
+    local ax, az = step.x, step.z
+    if d > 0.01 then ax, az = step.x + dx / d * off, step.z + dz / d * off end
+    return math.clamp(ax, box.x1, box.x2), math.clamp(az, box.z1, box.z2)
+end
+
+AtlasLobsMenu = function(folder, configCell)
+    local RS = game:GetService("ReplicatedStorage")
+    local RunService = game:GetService("RunService")
+    local player = game:GetService("Players").LocalPlayer
+    local env = (getgenv and getgenv()) or _G
+    local L = AtlasLobs
+    local function settings() return configCell[1].autolob end
+
+    ------------------------------------------------ menu
+    folder.AddSwitch("Auto Lob", nil, "autolob", "enabled")
+    local label, label2, label3 = folder.AddLabel("Lobs: off"), folder.AddLabel(" "), folder.AddLabel(" ")
+    for _, l in ipairs({ label, label2 }) do l.TextWrapped = false l.TextTruncate = Enum.TextTruncate.AtEnd end
+    folder.AddSlider("Success Rate I Want (%)", nil, 50, 100, "autolob", "want")
+    folder.AddSwitch("Show Lob Stats On Screen", nil, "autolob", "show")
+    folder.AddSwitch("Catch Every Lob", nil, "autolob", "every")
+    folder.AddLabel("Or turn that off and pick them:")
+    for _, kind in ipairs(AtlasLobKinds) do folder.AddSwitch(kind[1], nil, "autolob", kind[2]) end
+
+    env.AtlasLobRun = (env.AtlasLobRun or 0) + 1
+    local runId = env.AtlasLobRun
+    for _, c in ipairs(env.AtlasLobEvents or {}) do pcall(function() c:Disconnect() end) end
+    env.AtlasLobEvents = {}
+
+    ------------------------------------------------ what a ball is
+    local NAMES, WORTH = {}, {}
+    for _, kind in ipairs(AtlasLobKinds) do NAMES[kind[2]], WORTH[kind[2]] = kind[1], kind[3] end
+    local ICONS = { ["1442725244"] = "bomb", ["1442764904"] = "bombplus", ["2000457501"] = "inspire", ["1472135114"] = "honey",
+        ["1442859163"] = "redboost", ["1442863423"] = "blueboost", ["3877732821"] = "whiteboost", ["1629649299"] = "focus",
+        ["1442700745"] = "rage", ["4519549299"] = "inferno", ["1874692303"] = "pulse", ["1874704640"] = "pulse", ["177997841"] = "glob",
+        ["1839454544"] = "glob", ["6087969886"] = "snowflake", ["2028574353"] = "treats", ["2314214749"] = "stinger" }
+    local function learnIcon(key, get)
+        pcall(function()
+            local id = tostring(get()):match("%d+")
+            if id then ICONS[id] = key end
+        end)
+    end
+    local function collectible(name, icon) return function() return RS.Collectibles[name][icon or "Icon"].Texture end end
+    local function buff(name) return function() return require(RS.Buffs).Get(name).Icon end end
+    local function item(name) return function() return require(RS.EggTypes).Get(name).Icon end end
+    task.spawn(function() -- the game's own pictures, so an update that changes one doesn't break this
+        learnIcon("bomb", collectible("PollenBomb")) learnIcon("bombplus", collectible("PollenBomb", "IconPlus"))
+        learnIcon("inspire", collectible("Inspire")) learnIcon("inferno", collectible("Inferno")) learnIcon("pulse", collectible("Pulse"))
+        learnIcon("glob", collectible("Glob")) learnIcon("redboost", buff("Red Boost")) learnIcon("blueboost", buff("Blue Boost"))
+        learnIcon("whiteboost", buff("White Boost")) learnIcon("focus", buff("Focus")) learnIcon("rage", buff("Rage"))
+        learnIcon("snowflake", item("Snowflake")) learnIcon("treats", item("Treat")) learnIcon("stinger", item("Stinger"))
+    end)
+    local function kindOf(d)
+        local id = tostring(d.Icon or ""):match("%d+") or ""
+        local key = ICONS[id]
+        if key == "bomb" or key == "bombplus" then
+            local color, c = "buzz", d.IconColor -- white = Buzz, red = Red, blue = Blue
+            if typeof(c) == "Color3" then
+                if c.R > c.B * 1.6 then color = "red" elseif c.B > c.R * 1.6 then color = "blue" end
+            end
+            return key == "bombplus" and color .. "plus" or color
+        end
+        return key or (d.Item and "other" or "ability")
+    end
+    local function wanted(key)
+        local cfg = settings()
+        return cfg.every ~= false or cfg[key] == true
+    end
+
+    ------------------------------------------------ arcs
+    local Path
+    pcall(function() Path = require(RS.LobPath) end)
+    if type(Path) ~= "table" or not (Path.Make and Path.NextTurn and Path.MakeFrom and Path.Rebound and Path.Reflect) then Path = nil end
+    local function serverNow() return workspace:GetServerTimeNow() end
+    local air, recent = {}, {} -- balls in the air, and the last ones for the speed calculation
+    -- Everything from here until it lands for good, as spots it can be caught at: { server time, x, z }
+    local function trace(ball)
+        local spots = {}
+        local flight, start, bounces, wallsLeft = ball.flight, ball.start, ball.bounces, ball.wallBounces
+        for _ = 1, 9 do
+            local turn, age
+            if Path and (bounces > 0 or ball.walls and (wallsLeft == nil or wallsLeft > 0)) then
+                turn, age = Path.NextTurn(flight, ball.radius, ball.walls and (wallsLeft == nil or wallsLeft > 0) and ball.walls or nil, bounces > 0)
+            end
+            local from, to = flight.TimeUp, math.min(age or flight.TimeFloor, flight.TimeFloor)
+            from = from + (to - from) * L.learned.from -- usually 0: it can be caught from the very top
+            local t = from
+            while t < to do
+                local part = t / flight.TimeFloor
+                table.insert(spots, { start + t, flight.StartX + (flight.GoalX - flight.StartX) * part, flight.StartZ + (flight.GoalZ - flight.StartZ) * part })
+                t = t + 0.05
+            end
+            if not turn then break end
+            local pos, velocity
+            if turn == "Land" then
+                local _
+                _, pos, velocity = Path.Rebound(flight, ball.radius)
+                bounces = bounces - 1
+            else
+                pos, velocity = Path.Reflect(flight, age, ball.walls, ball.radius)
+                if wallsLeft then wallsLeft = wallsLeft - 1 end
+            end
+            flight, start = Path.MakeFrom(pos, velocity, flight.Gravity, flight.FloorY, flight.TopY), start + age
+        end
+        ball.spots, ball.ends = spots, spots[#spots] and spots[#spots][1] or ball.start + flight.TimeFloor
+    end
+    L.learned = env.AtlasLobLearned or { from = 0, late = {} }
+    env.AtlasLobLearned = L.learned
+
+    local zoneAt, zoneNow = 0, nil
+    local function zoneOf(pos)
+        local zones = workspace:FindFirstChild("FlowerZones")
+        if not zones then return nil end
+        for _, zone in ipairs(zones:GetChildren()) do
+            if math.abs(pos.X - zone.Position.X) <= zone.Size.X / 2 + 4 and math.abs(pos.Z - zone.Position.Z) <= zone.Size.Z / 2 + 4
+                and math.abs(pos.Y - zone.Position.Y) < 40 then return zone end
+        end
+        return nil
+    end
+    local function body()
+        local char = player.Character
+        local root, humanoid = char and char:FindFirstChild("HumanoidRootPart"), char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not humanoid or humanoid.Health <= 0 then return nil end
+        return root, humanoid
+    end
+    local function boxOf(zone)
+        return { x1 = zone.Position.X - zone.Size.X / 2 + 2, x2 = zone.Position.X + zone.Size.X / 2 - 2,
+            z1 = zone.Position.Z - zone.Size.Z / 2 + 2, z2 = zone.Position.Z + zone.Size.Z / 2 - 2 }
+    end
+    local function active() -- is this a moment to go for lobs?
+        if not settings().enabled then return false end
+        local auto = configCell[1].autofarm
+        if auto and auto.enabled then return os.clock() < L.farmUntil end
+        return true -- playing by hand: whenever you're in a field
+    end
+
+    ------------------------------------------------ results
+    local stats = env.AtlasLobStats or { caught = 0, missed = 0, last = {}, far = 0, kinds = {} }
+    env.AtlasLobStats = stats
+    L.stats = stats
+    local notes = {}
+    local function log(text) if #notes < 40 then table.insert(notes, os.date("%H:%M:%S ") .. text .. "\n") end end
+    local function result(ball, caught, why)
+        if not ball.counts or ball.counted then return end
+        ball.counted = true
+        if caught then stats.caught = stats.caught + 1 else stats.missed = stats.missed + 1 end
+        local k = stats.kinds[ball.kind] or { 0, 0 }
+        k[1], k[2] = k[1] + (caught and 1 or 0), k[2] + 1
+        stats.kinds[ball.kind] = k
+        table.insert(stats.last, caught and 1 or 0)
+        while #stats.last > 100 do table.remove(stats.last, 1) end
+        if not caught then
+            log(string.format("missed %s: %s | thrown %.1fs before, closest %.1f studs, speed %.0f, %d in the air, icon %s", NAMES[ball.kind] or ball.kind, why or "?",
+                serverNow() - ball.start, ball.closest or -1, ball.speed or 0, ball.crowd or 1, ball.icon))
+        end
+    end
+    local function rate()
+        local sum = 0
+        for _, v in ipairs(stats.last) do sum = sum + v end
+        return #stats.last > 0 and sum / #stats.last * 100 or nil
+    end
+    L.rate = rate
+
+    ------------------------------------------------ the game's lob events
+    L.onLob = function(d)
+        if type(d) ~= "table" then return end
+        if d.Caught ~= nil then
+            local ball = air[d.Caught]
+            if not ball then return end
+            air[d.Caught] = nil
+            local mine = d.By == nil or d.By == player.UserId
+            if mine then
+                -- Learns how early the game really lets you catch one: if it was right under it and still had to wait, it's later
+                -- than the top of the arc. 0 = from the top, 1 = only when it lands.
+                local f = ball.flight
+                local part = math.clamp((serverNow() - ball.start - f.TimeUp) / math.max(f.TimeFloor - f.TimeUp, 0.1), 0, 1)
+                if part < L.learned.from - 0.05 then
+                    L.learned.from = math.max(part - 0.05, 0)
+                    table.clear(L.learned.late)
+                elseif ball.under and serverNow() - ball.under > 0.15 then
+                    local late = L.learned.late
+                    table.insert(late, part)
+                    while #late > 12 do table.remove(late, 1) end
+                    if #late >= 6 then
+                        local sorted = table.clone(late)
+                        table.sort(sorted)
+                        L.learned.from = sorted[2] > 0.3 and math.min(sorted[2] - 0.1, 0.7) or 0
+                    end
+                end
+                result(ball, true)
+            end
+            L.replan = true
+            return
+        end
+        if d.Bounce ~= nil then
+            local ball = air[d.Bounce]
+            if not (ball and Path and typeof(d.Pos) == "Vector3" and typeof(d.Velocity) == "Vector3" and type(d.Gravity) == "number") then return end
+            ball.flight = Path.MakeFrom(d.Pos, d.Velocity, d.Gravity, type(d.FloorY) == "number" and d.FloorY or ball.flight.FloorY, type(d.TopY) == "number" and d.TopY or ball.flight.TopY)
+            ball.start = d.StartTime or serverNow()
+            if type(d.GroundBounces) == "number" then ball.bounces = math.max(0, math.floor(d.GroundBounces)) end
+            if type(d.WallBounces) == "number" then ball.wallBounces = math.floor(d.WallBounces) if ball.wallBounces <= 0 then ball.walls = nil end end
+            trace(ball)
+            L.replan = true
+            return
+        end
+        if not settings().enabled or d.ID == nil or typeof(d.Start) ~= "Vector3" or typeof(d.Goal) ~= "Vector3" then return end
+        for _, key in ipairs({ "Player", "Owner", "Target" }) do -- thrown for somebody else only
+            local who = d[key]
+            if typeof(who) == "Instance" and who:IsA("Player") and who ~= player or type(who) == "number" and who > 1000 and who ~= player.UserId then return end
+        end
+        local kind = kindOf(d)
+        if not wanted(kind) then return end
+        local size = type(d.Size) == "number" and d.Size > 0 and d.Size or 3.85
+        local flight
+        if Path then
+            flight = Path.Make(d.Start, d.Goal, d.FloorY or d.Start.Y - 3, d.TopY, d.PeakHeight, d.FlightTime)
+        else -- straight there, down for the second half
+            local time = d.FlightTime or 2
+            flight = { StartX = d.Start.X, StartZ = d.Start.Z, GoalX = d.Goal.X, GoalZ = d.Goal.Z, TimeUp = time / 2, TimeFloor = time, CatchY = (d.TopY or d.FloorY or d.Goal.Y) + 3 }
+        end
+        local walls = type(d.Walls) == "table" and type(d.Walls.MinX) == "number" and d.Walls or nil
+        local reach = 9.02
+        pcall(function() reach = Path.Reach(size) end)
+        local ball = { id = d.ID, kind = kind, icon = tostring(d.Icon):match("%d+") or "?", flight = flight, start = d.StartTime or serverNow(), radius = size / 2, walls = walls,
+            bounces = type(d.GroundBounces) == "number" and math.max(0, math.floor(d.GroundBounces)) or 0,
+            wallBounces = type(d.WallBounces) == "number" and math.floor(d.WallBounces) or nil,
+            reach = math.max(reach - 0.6, 2), sure = math.max(reach - 2, 1.5), worth = WORTH[kind] or 1 }
+        trace(ball)
+        local root, humanoid = body()
+        local zone = root and zoneOf(root.Position)
+        if root and zone and active() then
+            local box = boxOf(zone)
+            for _, s in ipairs(ball.spots) do -- does it come down in reach of this field at all?
+                if math.abs(math.clamp(s[2], box.x1, box.x2) - s[2]) + math.abs(math.clamp(s[3], box.z1, box.z2) - s[3]) < ball.sure then ball.counts = true break end
+            end
+            if ball.counts then
+                ball.speed = humanoid.WalkSpeed
+                table.insert(recent, { ball = ball, x = root.Position.X, z = root.Position.Z, box = box, at = serverNow() })
+                while #recent > 70 do table.remove(recent, 1) end
+            end
+        end
+        air[d.ID] = ball
+        L.replan = true
+    end
+    for _, name in ipairs({ "LocalFX" }) do
+        pcall(function()
+            table.insert(env.AtlasLobEvents, RS.Events[name].OnClientEvent:Connect(function(fx, d)
+                if fx == "Lob" then pcall(L.onLob, d) end
+            end))
+        end)
+    end
+
+    ------------------------------------------------ catching
+    local plan, plannedAt, home, holding = {}, 0, nil, nil
+    local stuckFrom, stuckAt = nil, 0
+    local function lag() -- the server sees you a moment later than you are
+        local ok, ping = pcall(function() return player:GetNetworkPing() end)
+        return math.clamp((ok and ping or 0.08) / 2 + 0.07, 0.05, 0.35)
+    end
+    local function frame()
+        local now = serverNow()
+        for id, ball in pairs(air) do
+            if now > ball.ends + 0.6 then
+                air[id] = nil
+                result(ball, false, ball.skipped or ball.tried and "got there too late" or "couldn't reach it in time")
+                L.replan = true
+            end
+        end
+        if next(air) == nil then holding, home = nil, nil return end
+        if os.clock() > zoneAt then
+            zoneAt = os.clock() + 0.25
+            local root = body()
+            zoneNow = root and zoneOf(root.Position) or nil
+        end
+        local root, humanoid = body()
+        if not root or not zoneNow or not active() then
+            for _, ball in pairs(air) do ball.skipped = ball.skipped or "Atlas was doing something else" end
+            holding = nil
+            return
+        end
+        -- The puppy ball is about to run out of time: that goes first, the lob right after
+        if AtlasPath and AtlasPath.ballUrgent and AtlasPath.ballUrgent() then holding, L.replan = nil, true return end
+        local px, pz, seen = root.Position.X, root.Position.Z, now + lag()
+        local box, speed = boxOf(zoneNow), math.max(humanoid.WalkSpeed, 4)
+        -- keep track of how close it gets, for the results and for learning
+        local count = 0
+        for _, ball in pairs(air) do
+            count = count + 1
+            local up = ball.flight.CatchY and root.Position.Y - ball.flight.CatchY or 0
+            for i = 1, #ball.spots do
+                local s = ball.spots[i]
+                if s[1] >= seen - 0.03 then
+                    if s[1] <= seen + 0.08 then
+                        local d = math.sqrt((s[2] - px) ^ 2 + (s[3] - pz) ^ 2 + up * up)
+                        ball.closest = math.min(ball.closest or 999, d)
+                        if d <= ball.sure then ball.under = ball.under or now else ball.under = nil end
+                    end
+                    break
+                end
+            end
+        end
+        if L.replan or os.clock() - plannedAt > 0.1 then
+            L.replan, plannedAt = false, os.clock()
+            local balls, want, good = {}, settings().want or 100, rate()
+            for _, ball in pairs(air) do
+                ball.crowd = math.max(ball.crowd or 0, count)
+                local go = #ball.spots > 0
+                -- Happy with less than 100%: when it's above that, the far ones don't get chased
+                if go and want < 100 and good and good > want and ball ~= holding then
+                    local s = ball.spots[1]
+                    if math.sqrt((s[2] - px) ^ 2 + (s[3] - pz) ^ 2) > 18 then go, ball.skipped = false, "far, and the rate is above what you want" end
+                end
+                if go then table.insert(balls, ball) end
+            end
+            plan = L.plan({ x = px, z = pz, speed = speed }, balls, box, seen)
+            if not plan[1] then plan = { L.hope({ x = px, z = pz, speed = speed }, balls, box, seen) } end
+        end
+        local step = plan[1]
+        if not step or not air[step.ball.id] then holding = nil return end
+        -- the spot moves along with the ball while it isn't caught yet
+        if seen > step.t then
+            for _, s in ipairs(step.ball.spots) do if s[1] >= seen then step.x, step.z = s[2], s[3] break end end
+        end
+        home = home or { x = px, z = pz }
+        local ball = step.ball
+        local gap = math.sqrt((step.x - px) ^ 2 + (step.z - pz) ^ 2)
+        -- It comes down right here anyway: whatever it was doing can go on, as long as it stays close
+        if holding ~= ball and gap <= ball.sure - 1 and seen <= step.t + 0.1 then return end
+        holding, ball.tried = ball, true
+        local ax, az = L.aim(step, plan[2], px, pz, home, seen, box)
+        local goal = Vector3.new(ax, root.Position.Y, az)
+        if AtlasRed and AtlasRed.lobGoal and AtlasRed.active and AtlasRed.active() then -- Red Main: around targets, never through them
+            local ok, other = pcall(AtlasRed.lobGoal, root, goal)
+            if ok and other then goal = other end
+        end
+        local far = math.sqrt((goal.X - px) ^ 2 + (goal.Z - pz) ^ 2)
+        if not stuckFrom or (root.Position - stuckFrom).Magnitude > 1 or far < 3 then stuckFrom, stuckAt = root.Position, os.clock() end
+        if os.clock() - stuckAt > 0.3 then
+            AtlasSidestep(humanoid, root.Position, goal)
+            stuckAt = os.clock() - 0.1
+        end
+        AtlasWalk(humanoid, goal)
+    end
+    L.busy = function() return holding ~= nil and env.AtlasLobRun == runId end
+    L.wait = function() -- for the patterns: stand back while a lob is being caught, true if it had to
+        if not L.busy() then return false end
+        local began = os.clock()
+        while L.busy() and os.clock() - began < 6 do RunService.Heartbeat:Wait() end
+        return true
+    end
+    -- Right before the physics step, so this is the last word on where to walk in every frame
+    local stepEvent
+    pcall(function() stepEvent = RunService.PreSimulation end)
+    table.insert(env.AtlasLobEvents, (stepEvent or RunService.Stepped):Connect(function()
+        if env.AtlasLobRun ~= runId then return end
+        if not settings().enabled then holding = nil return end
+        local ok, problem = pcall(frame)
+        if not ok then holding, L.problem = nil, tostring(problem) end
+    end))
+
+    ------------------------------------------------ what speed would it need?
+    -- Plays the last lobs again with another walk speed and counts how many of them that would have caught
+    L.replay = function(list, speed, rest)
+        local caught, total, i = 0, #list, 1
+        while i <= total do
+            local group, ends = { list[i] }, list[i].ball.ends -- everything that was in the air together
+            while list[i + #group] and list[i + #group].at < ends + 0.3 do
+                local more = list[i + #group]
+                table.insert(group, more)
+                ends = math.max(ends, more.ball.ends)
+            end
+            local x, z, t = group[1].x, group[1].z, group[1].at + 0.05
+            local live, added, steps, again = {}, 0, {}, true
+            while t < ends do
+                while group[added + 1] and group[added + 1].at + 0.05 <= t do added = added + 1 table.insert(live, group[added].ball) again = true end
+                if again then steps, again = L.plan({ x = x, z = z, speed = speed }, live, group[1].box, t), false end
+                local step = steps[1]
+                if step then
+                    local ax, az = L.aim(step, steps[2], x, z, { x = x, z = z }, math.min(t, step.t), group[1].box)
+                    local dx, dz = ax - x, az - z
+                    local d = math.sqrt(dx * dx + dz * dz)
+                    local go = math.min(d, speed * 0.05)
+                    if d > 0.01 then x, z = x + dx / d * go, z + dz / d * go end
+                end
+                for k = #live, 1, -1 do
+                    for _, s in ipairs(live[k].spots) do
+                        if s[1] >= t then
+                            if s[1] <= t + 0.051 and (s[2] - x) ^ 2 + (s[3] - z) ^ 2 <= live[k].reach ^ 2 then caught = caught + 1 table.remove(live, k) again = true end
+                            break
+                        end
+                    end
+                end
+                t = t + 0.05
+            end
+            i = i + #group
+            if rest then rest() end
+        end
+        return total > 0 and caught / total * 100 or 0
+    end
+    local function hasteNow()
+        local stacks = 0
+        pcall(function()
+            local tile = require(RS.Gui.TileDisplay.BuffTile).GetBuffTile("Haste")
+            stacks = tile and tonumber(tile.Combo) or 0
+        end)
+        return stacks
+    end
+    L.needText = nil
+    local function workOut()
+        local _, humanoid = body()
+        if not humanoid then return end
+        if #recent < 12 then L.needText = "Needed Haste: after " .. 12 - #recent .. " more lobs" return end
+        local list = table.clone(recent)
+        local slice = os.clock()
+        local function rest() if os.clock() - slice > 0.004 then task.wait() slice = os.clock() end end
+        local stacks = hasteNow()
+        local speed, want = humanoid.WalkSpeed, settings().want or 100
+        local plain = speed / (1 + 0.1 * stacks)
+        local can = L.replay(list, speed, rest)
+        local need, best = nil, can
+        for h = 0, 10 do
+            best = L.replay(list, plain * (1 + 0.1 * h), rest)
+            if best >= want - 0.5 then need = h break end
+        end
+        L.need, L.can = need, can
+        L.needText = string.format("Speed %.0f can get %.0f%% | ", speed, can) .. (need and string.format("for %d%%: Haste x%d (speed %.0f)", want, need, plain * (1 + 0.1 * need))
+            or string.format("even Haste x10 gets %.0f%%", best))
+    end
+
+    ------------------------------------------------ hive combos
+    local function hiveText()
+        local ok, text = pcall(function()
+            local combos = require(RS.HiveCombos)
+            local data = require(RS.ClientStatCache):Get()
+            local lines, others = {}, 0
+            for _, on in ipairs(data.HiveCombos and data.HiveCombos.Active or {}) do
+                local def = combos.Get(on.Name)
+                local found
+                if def then
+                    for _, line in ipairs(require(RS.HiveComboText).GetLines(def)) do
+                        local plain = tostring(line.Text):gsub("%[.-%]%s*", "")
+                        if plain:lower():find("lob", 1, true) then found = (found and found .. ", " or "") .. plain end
+                    end
+                end
+                if found then table.insert(lines, "- " .. (def.DisplayName or on.Name) .. ": " .. found) else others = others + 1 end
+            end
+            if #lines == 0 then return others > 0 and "None of your " .. others .. " hive combos use lobs" or "No hive combos active in your hive" end
+            return "Your hive combos with lobs:\n" .. table.concat(lines, "\n")
+        end)
+        return ok and text or "Couldn't read your hive combos"
+    end
+
+    ------------------------------------------------ text
+    local gui
+    local function show(text)
+        if not text then if gui then gui:Destroy() gui = nil end return end
+        if not gui or not gui.Parent then
+            local parent
+            pcall(function() parent = gethui and gethui() end)
+            parent = parent or player:WaitForChild("PlayerGui")
+            local old = parent:FindFirstChild("AtlasLobStatus")
+            if old then old:Destroy() end
+            gui = Instance.new("ScreenGui")
+            gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AtlasLobStatus", false, 9000
+            local box = Instance.new("TextLabel")
+            box.Name = "Text"
+            box.Position, box.Size = UDim2.new(0, 6, 0.42, 38), UDim2.new(0, 230, 0, 34)
+            box.BackgroundColor3, box.BackgroundTransparency = Color3.fromRGB(0, 0, 0), 0.4
+            box.TextColor3, box.TextSize = Color3.new(1, 1, 1), 13
+            box.TextXAlignment, box.TextWrapped = Enum.TextXAlignment.Left, true
+            box.Active = false
+            box.Parent = gui
+            gui.Parent = parent
+        end
+        gui["Text"].Text = text
+    end
+    task.spawn(function()
+        task.wait(6)
+        local atlasGui = _G.atlas
+        local nextWork, nextHive, nextLog = 0, 0, 0
+        while env.AtlasLobRun == runId and _G.atlas == atlasGui do
+            pcall(function()
+                if os.clock() > nextHive then
+                    nextHive = os.clock() + 30
+                    label3.Text = hiveText()
+                end
+                if not settings().enabled then
+                    label.Text, label2.Text = "Lobs: off", " "
+                    show(nil)
+                    return
+                end
+                if os.clock() > nextWork then
+                    nextWork = os.clock() + 45
+                    if #recent < 12 then nextWork = os.clock() + 5 end
+                    workOut()
+                end
+                local now = rate()
+                local line = now and string.format("Lobs: %.0f%% caught (%d of %d)", now, stats.caught, stats.caught + stats.missed) or "Lobs: none thrown yet"
+                label.Text = L.problem and "Lobs: error " .. L.problem or line
+                label2.Text = L.needText or " "
+                show(settings().show ~= false and " " .. line .. "\n " .. (L.needText or "") or nil)
+                if os.clock() > nextLog and #notes > 0 then
+                    nextLog = os.clock() + 20
+                    local text = table.concat(notes)
+                    table.clear(notes)
+                    if appendfile and isfile and isfile("AutoLob.txt") and not L.newLog then appendfile("AutoLob.txt", text) else writefile("AutoLob.txt", line .. "\n" .. text) end
+                end
+            end)
+            task.wait(0.5)
+        end
+        show(nil)
+    end)
+end
+-- ===== End Auto Lob =====
+
+-- ===== Added: Glider =====
+-- Jump, jump again to open the Glider, and fly the long parts of a walk. The Glider does 70 studs a second, so it only bothers
+-- when you walk slower than that and the flight really saves time. Same idea and numbers as the Glider setting in the new Atlas.
+-- Only for walks Atlas plans itself (to a field, to the hive, to a toy...), never while farming in a field.
+AtlasGlide = {}
+AtlasGlideSetup = function(o) -- root, humanoid, shared, jump, player
+    local G = AtlasGlide
+    local RunService = game:GetService("RunService")
+    local SPEED, SINK = 70, 24
+    local MIN_OPEN = 0.24 -- the game doesn't let you open it earlier after a jump
+    local HOVER = 0.11 -- and it hangs still for this long first
+    local SLOWING = 145 -- how fast you lose the extra speed after closing it
+    local LEDGE = 3 -- smaller drops are slopes or steps
+    local frame = RunService.PreRender or RunService.RenderStepped
+    local off = 0 -- lag can keep it from opening: walk for a while then
+    G.stats = { flights = 0, failed = 0 }
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.RespectCanCollide = true
+
+    local function flat(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Z - b.Z) ^ 2) end
+    local function stopped(humanoid) return humanoid.Health <= 0 or o.shared[1].break1 end
+    G.equipped = function()
+        local ok, name = pcall(function()
+            local cache = require(game:GetService("ReplicatedStorage").ClientStatCache)
+            return cache:Get("EquippedParachute")
+        end)
+        return ok and name or nil
+    end
+    local function stats()
+        if G.equipped() ~= "Glider" then return nil end
+        local humanoid, root = o.humanoid(), o.root()
+        local gravity = workspace.Gravity
+        params.FilterDescendantsInstances = { root.Parent }
+        params.CollisionGroup = root.CollisionGroup
+        return {
+            walk = humanoid.WalkSpeed, gravity = gravity, height = humanoid.HipHeight + root.Size.Y / 2,
+            jump = humanoid.UseJumpPower and humanoid.JumpPower or math.sqrt(2 * gravity * humanoid.JumpHeight),
+        }
+    end
+
+    ------------------------------------------------ the math of one flight
+    local function coast(p, time) -- how far you still slide after closing it
+        local slowing = math.min(time, math.max(SPEED - p.walk, 0) / SLOWING)
+        return SPEED * slowing - SLOWING / 2 * slowing * slowing + p.walk * (time - slowing)
+    end
+    local function fallTime(p, height)
+        return (math.sqrt(SINK * SINK + 2 * p.gravity * math.max(height, 0)) - SINK) / p.gravity
+    end
+    -- When to open it and when to close it to land `distance` studs further and `rise` studs higher. nil = can't be done
+    local function flightFor(p, distance, rise)
+        local peak, slope = p.jump / p.gravity, SINK / SPEED
+        local slowing = (SPEED - p.walk) / SLOWING
+        local open = MIN_OPEN
+        while true do
+            local remaining = distance - p.walk * open
+            if remaining <= 0 then return nil end
+            local height = p.jump * open - p.gravity / 2 * open * open - rise
+            local left = height - remaining * slope - 3
+            if left >= 0 then
+                local fall = math.sqrt(left / (p.gravity / 2 + slope * SLOWING / 2))
+                if fall > slowing then
+                    local lost = SINK - slope * p.walk
+                    local slowed = coast(p, slowing) - p.walk * slowing
+                    fall = (math.sqrt(lost * lost + 2 * p.gravity * (left + slope * slowed)) - lost) / p.gravity
+                end
+                local slide = coast(p, fall)
+                if slide >= remaining then return nil end
+                local glide = remaining - slide
+                return { time = open + HOVER + glide / SPEED + fall, open = open, coast = slide, closeHeight = height - glide * slope }
+            end
+            if open >= peak then return nil end
+            open = math.min(open + 0.04, peak)
+        end
+    end
+    G.flightFor = flightFor
+
+    ------------------------------------------------ looking at the map
+    local function ground(position, depth, height)
+        local hit = workspace:Raycast(position + Vector3.new(0, 3, 0), Vector3.new(0, -depth - height - 3, 0), params)
+        return hit and Vector3.new(position.X, hit.Position.Y + height, position.Z) or nil
+    end
+    local function clear(from, to, flight, p) -- nothing in the way, and ground to land on
+        local direction = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Unit
+        if not ground(to + direction * 6, LEDGE, p.height) then return false end
+        local function jumpAt(time)
+            return from + direction * (p.walk * time) + Vector3.new(0, p.jump * time - p.gravity / 2 * time * time, 0)
+        end
+        local rotation = CFrame.lookAt(Vector3.new(0, 0, 0), direction)
+        local last = from
+        for _, point in ipairs({ jumpAt(flight.open / 2), jumpAt(flight.open), to - direction * flight.coast + Vector3.new(0, flight.closeHeight, 0), to + Vector3.new(0, 1, 0) }) do
+            if workspace:Blockcast(rotation + last, Vector3.new(3, 4, 3), point - last, params) then return false end
+            last = point
+        end
+        return true
+    end
+    local function ledge(high, low, p) -- the last spot before the drop
+        local depth = high.Y - low.Y + LEDGE
+        local below = Vector3.new(low.X, high.Y, low.Z)
+        local safe, unsafe = 0, 1
+        for _ = 1, 4 do
+            local middle = (safe + unsafe) / 2
+            local at = ground(high:Lerp(below, middle), depth, p.height)
+            if at and high.Y - at.Y < LEDGE then safe = middle else unsafe = middle end
+        end
+        return high:Lerp(below, safe)
+    end
+
+    ------------------------------------------------ which parts of the walk to fly
+    local function add(spots, position, usable, index, p)
+        local last = spots[#spots]
+        if last then
+            local from = last.at
+            last.time = (from.Y - position.Y > LEDGE and flat(from, position) or (position - from).Magnitude) / p.walk
+        end
+        table.insert(spots, { at = position, usable = usable, index = index, time = 0 })
+    end
+    local function between(spots, from, to, p)
+        local top, depth = math.max(from.Y, to.Y), math.abs(from.Y - to.Y) + LEDGE
+        local count, last = math.ceil(flat(from, to) / 5), from
+        for i = 1, count do
+            local straight = from:Lerp(to, i / count)
+            local at = i == count and to or ground(Vector3.new(straight.X, top, straight.Z), depth, p.height)
+            if at and last.Y - at.Y > LEDGE then
+                local edge = ledge(last, at, p)
+                if flat(last, edge) > 1 then add(spots, edge, true, nil, p) end
+            end
+            if i < count then
+                add(spots, at or straight, at ~= nil, nil, p)
+                last = at or last
+            end
+        end
+    end
+    local function fastest(spots, p) -- from the end back: for every spot, is flying from here to a later one faster?
+        local count, flights, best = #spots, {}, {}
+        best[count] = 0
+        for i = count - 1, 1, -1 do
+            local from = spots[i]
+            local time = from.time + best[i + 1]
+            if from.usable then
+                local options, walked = {}, 0
+                for j = i + 1, count do
+                    walked = walked + spots[j - 1].time * p.walk
+                    if walked > 400 then break end
+                    if spots[j].usable then
+                        local to = spots[j].at
+                        local distance, after = flat(from.at, to), best[j] + 0.15
+                        if distance / SPEED + MIN_OPEN + HOVER + after < time then
+                            local flight = flightFor(p, distance, to.Y - from.at.Y)
+                            if flight and flight.time + after < time then table.insert(options, { landing = j, time = flight.time + after, flight = flight }) end
+                        end
+                    end
+                end
+                table.sort(options, function(a, b) return a.time < b.time end)
+                for k = 1, math.min(#options, 12) do
+                    local option = options[k]
+                    if clear(from.at, spots[option.landing].at, option.flight, p) then
+                        time, flights[i] = option.time, option.landing
+                        break
+                    end
+                end
+            end
+            best[i] = time
+        end
+        return flights
+    end
+    local function finish(result, path, spots, p)
+        local flights, i = fastest(spots, p), 1
+        while i <= #spots do
+            local landing = flights[i]
+            if landing then
+                local onFoot = {} -- the normal way there, for when it can't take off
+                for k = i + 1, landing do if spots[k].usable then table.insert(onFoot, spots[k].at) end end
+                table.insert(G.onFoot, onFoot)
+                table.insert(result, { Position = spots[i].at, Label = "" })
+                table.insert(result, { Position = spots[landing].at, Label = "Glide" })
+                i = landing
+            else
+                i = i + 1
+                if spots[i] and spots[i].index then table.insert(result, path[spots[i].index]) end
+            end
+        end
+    end
+    local function route(start, path)
+        local p = stats()
+        if not p or p.walk <= 0 or p.walk >= SPEED or os.clock() < off then return path end
+        local result, spots = {}, {}
+        G.onFoot = {}
+        local function addPoint(position, index)
+            local at = ground(position, LEDGE, p.height)
+            add(spots, at or position, at ~= nil, index, p)
+            return at or position
+        end
+        local last = addPoint(start)
+        for i, point in ipairs(path) do
+            if point.Label == "" then
+                between(spots, last, ground(point.Position, LEDGE, p.height) or point.Position, p)
+                last = addPoint(point.Position, i)
+            elseif point.Label == "Jump" or point.Label == "Jump1" then
+                last = addPoint(point.Position, i)
+            else -- cannons and so on stay as they are
+                finish(result, path, spots, p)
+                table.insert(result, point)
+                spots = {}
+                last = addPoint(point.Position)
+            end
+        end
+        finish(result, path, spots, p)
+        return result
+    end
+    G.onFoot = {}
+    G.route = function(start, path)
+        local ok, result = pcall(route, start, path)
+        if not ok then G.problem = tostring(result) return path end
+        return result
+    end
+
+    ------------------------------------------------ flying
+    local function walkTo(humanoid, root, target, seconds)
+        local began, last, lastAt = os.clock(), root.Position, os.clock()
+        while not stopped(humanoid) and flat(root.Position, target) > 4 and os.clock() - began < seconds do
+            humanoid:MoveTo(Vector3.new(target.X, root.Position.Y, target.Z))
+            if (root.Position - last).Magnitude > 0.5 then last, lastAt = root.Position, os.clock() elseif os.clock() - lastAt > 0.4 then break end
+            frame:Wait()
+        end
+    end
+    local function grounded(humanoid, seconds)
+        local ends = os.clock() + seconds
+        while not stopped(humanoid) and os.clock() < ends do
+            if humanoid:GetState() == Enum.HumanoidStateType.Running or humanoid:GetState() == Enum.HumanoidStateType.RunningNoPhysics then return true end
+            frame:Wait()
+        end
+        return false
+    end
+    local function toggle(humanoid, root, open) -- the second jump opens it, the next one closes it
+        if (root:FindFirstChild("SteeringVelocity") ~= nil) == open then
+            humanoid.Jump = false
+            return true
+        end
+        humanoid.Jump = not humanoid.Jump
+        return false
+    end
+    local function takeoff(humanoid, root, target, p)
+        local start, ends = root.Position, os.clock() + 1
+        while not stopped(humanoid) and os.clock() < ends and flat(start, root.Position) < 6 do
+            local position = root.Position
+            local flight = flightFor(p, flat(position, target), target.Y - position.Y)
+            if flight and clear(position, target, flight, p) then return flight end
+            local offset = Vector3.new(target.X - position.X, 0, target.Z - position.Z)
+            if offset.Magnitude < 4 then break end
+            humanoid:Move(offset.Unit, false)
+            frame:Wait()
+        end
+        return nil
+    end
+    local function fly(humanoid, root, target, p, flight)
+        local started = os.clock()
+        local start = root.Position
+        local direction = Vector3.new(target.X - start.X, 0, target.Z - start.Z).Unit
+        local opening, opened, closing, closed = false, false, false, false
+        o.jump()
+        while os.clock() < started + flight.time + 2 do
+            if stopped(humanoid) then break end
+            local position = root.Position
+            local offset = Vector3.new(target.X - position.X, 0, target.Z - position.Z)
+            local elapsed = os.clock() - started
+            if elapsed > MIN_OPEN and humanoid.FloorMaterial ~= Enum.Material.Air then break end
+            humanoid:Move(offset.Magnitude > 1 and offset.Unit or Vector3.new(0, 0, 0), false)
+            if not opened then
+                opening = opening or (elapsed >= flight.open and (offset.Magnitude < 0.1 or root.CFrame.LookVector:Dot(offset.Unit) > 0.97))
+                if opening then opened = toggle(humanoid, root, true) end
+            elseif not closed then
+                closing = closing or offset:Dot(direction) <= coast(p, fallTime(p, position.Y - target.Y))
+                if closing then closed = toggle(humanoid, root, false) end
+            end
+            frame:Wait()
+        end
+        humanoid.Jump = false
+        if opened then G.stats.flights = G.stats.flights + 1 else G.stats.failed = G.stats.failed + 1 end
+        if not opened and os.clock() - started > flight.open + 0.5 then off = os.clock() + 30 end
+        return opened
+    end
+    G.fly = function(target)
+        local humanoid, root = o.humanoid(), o.root()
+        local onFoot, flew
+        for _, list in ipairs(G.onFoot) do if list[#list] == target then onFoot = list end end
+        local ok, problem = pcall(function()
+            if not grounded(humanoid, 2) then return end
+            local p = stats()
+            local flight = p and takeoff(humanoid, root, target, p)
+            if flight then
+                flew = fly(humanoid, root, target, p, flight)
+                grounded(humanoid, 2)
+            end
+        end)
+        if not ok then G.problem = tostring(problem) end
+        if not flew and onFoot then
+            local first = 1
+            for i, spot in ipairs(onFoot) do if flat(spot, root.Position) < flat(onFoot[first], root.Position) then first = i end end
+            for i = first, #onFoot do
+                if stopped(humanoid) then return end
+                walkTo(humanoid, root, onFoot[i], 4)
+            end
+        end
+        if not stopped(humanoid) then walkTo(humanoid, root, target, 8) end
+    end
+end
+-- ===== End Glider =====
+
 AtlasBSS_Main = function(...)
     local _varargs = table.pack(...)
     local _for_idx, _for_lim, _for_step = {}, {}, {}
@@ -78478,7 +79545,7 @@ AtlasBSS_Main = function(...)
         _R[220] = game.PlaceId
         _C[2][1] = _R[207] + 84986776
         _C[221][1] = {}
-        _C[7][1] = { jumpshortcuts = false, cannon = false }
+        _C[7][1] = { jumpshortcuts = false, cannon = false, glider = false }
         _C[221][1].vars = _C[7][1]
         _C[7][1] = {
             enabled = false,
@@ -78662,6 +79729,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].wanted = 1
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
+        _C[221][1].autolob = { enabled = false, want = 100, show = true, every = true, inspire = true, buzz = true, buzzplus = true, blue = true, blueplus = true, red = true, redplus = true, honey = true, redboost = true, blueboost = true, whiteboost = true, focus = true, rage = true, inferno = true, pulse = true, glob = true, snowflake = true, treats = true, stinger = true, ability = true, other = true }
         _C[221][1].keepboost = { enabled = false, diceat = 8, glitterat = 3, backup = false }
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, blooms = true, overlay = true, prep = true, dark = true, darkat = 0, cashat = 60 }
@@ -78672,7 +79740,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, maintokens = false, mainonly = true, dupecross = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 3, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, maintokens = false, mainonly = true, dupecross = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 10, ballanywhere = true, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
@@ -81162,6 +82230,8 @@ AtlasBSS_Main = function(...)
         _C[302][1] = Helper_Red_Cannon_9076({ { _R[251] }, { _R[232] }, _C[228], _C[235], { _R[213] }, { _R[263] }, { _R[301] }, _C[302] })
         _R[303] = fn_5757({ _C[223], _C[296], _C[2] })
         _R[304] = fn_2865({ _C[223], _C[297], _C[2] })
+        AtlasGlideSetup({ root = _R[224], humanoid = _R[225], shared = _C[223], jump = _R[250] })
+        _C[298][1].Glide = AtlasGlide.fly
         _R[305] = Helper_arg2_9780({ { _R[225] }, { _R[249] }, _C[223], { _R[299] }, { _R[224] }, _C[221], { _R[251] }, { _R[213] }, _C[233], _C[298], { _R[216] }, { _R[250] } })
         _R[306] = Auth_rbxasset_textures_MouseL_4912({ { _R[251] }, _C[223], { _R[211] }, { _R[232] }, { _R[305] } })
         _R[307] = Auth_rbxasset_textures_MouseL_9947({ { _R[270] }, { _R[224] }, _C[264], _C[223], { _R[211] }, { _R[232] }, { _R[305] }, _C[265], _C[266], _C[233] })
@@ -140536,6 +141606,7 @@ AtlasBSS_Main = function(...)
                     _C[7][1] = _C[8][1].AddFolder
                     _C[11][1] = "Sprout Settings"
                     _R[10] = _C[7][1](_C[11][1], true)
+                    AtlasLobsMenu(_C[8][1].AddFolder("Lob Settings"), _C[221])
                     _C[7][1] = _C[8][1].AddFolder
                     _R[37] = _C[7][1]("Natro Patterns")
                     _C[7][1] = _C[8][1].AddFolder
@@ -140730,7 +141801,7 @@ AtlasBSS_Main = function(...)
                     _C[18][1] = "farmpuppyball"
                     _C[23][1].AddSwitch(_C[15][1], Helper_puppyball_9452({ { _R[244] }, _C[274] }), _C[17][1], _C[18][1])
                     _C[23][1].AddSwitch("Maintain Puppy Ball (x10)", nil, "pathpatterns", "maintainball")
-                    _C[23][1].AddSlider("Refresh Puppy Ball Buff At (minutes left)", nil, 1, 14, "pathpatterns", "guidanceat")
+                    _C[23][1].AddSlider("Refresh Puppy Ball Buff At (minutes left)", nil, 8, 14, "pathpatterns", "guidanceat")
                     _C[15][1] = "Farm Showers"
                     _C[17][1] = "autofarm"
                     _C[18][1] = "farmshowers"
@@ -143135,6 +144206,8 @@ AtlasBSS_Main = function(...)
                     _C[7][1] = bit32.bor(_R[220], 0)
                     _C[15][1] = "jumpshortcuts"
                     _C[11][1]("Use Jump Shortcuts", _R[13], "vars", _C[15][1])
+                    _C[8][1].AddSwitch("Use Glider", nil, "vars", "glider")
+                    _C[8][1].AddLabel("Glider: wear the Glider. Flies between places, never in a field.")
                     _C[8][1].Toggle(true, true)
                     _C[11][1] = _C[8][1].AddButton
                     _C[11][1]("Copy Discord", Helper_discord_gg_atlasbss_1973({ _C[259] }), 96)
