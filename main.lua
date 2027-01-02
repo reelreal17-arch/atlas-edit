@@ -22113,6 +22113,9 @@ end
 
 Crypto_Honey_Mask_3294 = function(__up)
     return function(arg1, arg2)
+        if AtlasKeepBoost.on() then
+            if AtlasKeepBoost.mustStay() then return end
+        end
         local r2, r4, r5, r6, r7, r8, r9, r31, r32, r33
         r2 = bit32.bxor(141024582, 0)
         r8 = __up[1][1]()
@@ -41295,6 +41298,7 @@ end
 
 Crypto_Coconut_Field_6123 = function(__up)
     return function(arg1, arg2)
+        if arg2 and AtlasKeepBoost.on() then return end -- Keep 4x Boost decides when Glitter and dice get used
         local _tfor_fn, _tfor_st, _tfor_var = {}, {}, {}
         local _C3 = { nil }
         local r1, r2, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r15, r17, r18, r19
@@ -74269,6 +74273,10 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
                     label.Text = "Auto Glitter: off"
                     return
                 end
+                if AtlasKeepBoost.on() then
+                    label.Text = "Paused: Keep 4x Boost is on"
+                    return
+                end
                 local field = currentField(config)
                 if not field then
                     label.Text = "Not in a chosen field"
@@ -74300,6 +74308,271 @@ AtlasAutoGlitter = function(folder, configCell, netCell, timersCell)
     end)
 end
 -- ===== End Auto Glitter =====
+
+-- ===== Added: Keep 4x Boost (Pine Tree) =====
+-- The field boost is one buff: up to 4 stacks on one shared 15 minute timer. Every hit adds a stack and starts the timer
+-- over, and when it runs out all stacks are gone. Glitter's cooldown is 15:05, so Glitter and Field Dice take turns:
+-- Glitter, then dice until Pine Tree gets hit, then Glitter again, and so on.
+AtlasKeepBoost = { FIELD = "Pine Tree Forest", fails = 0 }
+AtlasKeepBoost.on = function()
+    local ok, cfg = pcall(function() return AtlasKeepBoost.config[1].keepboost end)
+    return ok and cfg ~= nil and cfg.enabled == true
+end
+
+-- s: left (seconds on the boost, nil = no boost), glitterIn (seconds until Glitter is ready), sinceDice (since dice last hit this field), inField, fails, gone (seconds without a boost)
+-- gives back what to do now, and whose turn it is
+AtlasKeepBoost.decide = function(s, cfg)
+    local glitterAt, diceAt = (tonumber(cfg.glitterat) or 3) * 60, (tonumber(cfg.diceat) or 8) * 60
+    if not s.left then -- starting, or lost: get it back as fast as possible
+        if s.glitterIn <= 0 and s.fails < 3 then
+            if s.inField then return "glitter", "glitter" end
+            if s.gone < 90 then return "go", "glitter" end
+        end
+        return "dice", "dice"
+    end
+    if s.glitterIn < s.left - 45 then -- Glitter is ready in time: its turn
+        if s.left <= glitterAt and s.glitterIn <= 0 then
+            if s.inField and s.fails < 3 then return "glitter", "glitter" end
+            if s.left <= 110 then return "dice", "glitter" end -- can't use it here: dice work from anywhere
+            return "go", "glitter"
+        end
+        return "wait", "glitter"
+    end
+    -- Rolling takes away what the last dice hit gave, so not again until that one would be over anyway
+    if s.left <= diceAt and (s.sinceDice >= 900 or s.left <= 150) then return "dice", "dice" end
+    return "wait", "dice"
+end
+
+AtlasKeepBoostMenu = function(folder, configCell, netCell, buffsCell)
+    local K = AtlasKeepBoost
+    K.config = configCell
+    folder.AddSwitch("Keep 4x Boost (Pine Tree)", nil, "keepboost", "enabled")
+    folder.AddSlider("Start Dice At (minutes left)", nil, 2, 12, "keepboost", "diceat")
+    folder.AddSlider("Glitter At (minutes left)", nil, 2, 6, "keepboost", "glitterat")
+    folder.AddSwitch("Loaded/Smooth Dice If Almost Lost", nil, "keepboost", "backup")
+    local label, label2 = folder.AddLabel("Keep 4x: off"), folder.AddLabel(" ")
+    for _, l in ipairs({ label, label2 }) do
+        l.TextWrapped = false
+        l.TextTruncate = Enum.TextTruncate.AtEnd
+    end
+
+    local RS = game:GetService("ReplicatedStorage")
+    local player = game:GetService("Players").LocalPlayer
+    local env = (getgenv and getgenv()) or _G
+    env.AtlasKeepRun = (env.AtlasKeepRun or 0) + 1
+    local runId = env.AtlasKeepRun
+    local mem = env.AtlasKeepMemory or { glitter = 0, dice = 0, rolls = 0, hits = 0, glitters = 0, lost = 0 } -- survives running the script again
+    env.AtlasKeepMemory = mem
+    K.memory = mem
+
+    local function now()
+        local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+        return ok and t or os.time()
+    end
+    local function clock(s)
+        s = math.max(0, math.floor(s))
+        return string.format("%d:%02d", math.floor(s / 60), s % 60)
+    end
+    local function log(text)
+        pcall(function()
+            local line = os.date("%H:%M:%S ") .. text .. "\n"
+            if appendfile and isfile and isfile("KeepBoost.txt") then appendfile("KeepBoost.txt", line) else writefile("KeepBoost.txt", line) end
+        end)
+    end
+    local function stats()
+        local ok, data = pcall(function()
+            local net = netCell[1]
+            local cache = (type(net) == "table" and net.ClientStatCache) or require(RS.ClientStatCache)
+            return cache:Get()
+        end)
+        return ok and type(data) == "table" and data or nil
+    end
+    local function count(egg)
+        local data = stats()
+        return data and data.Eggs and tonumber(data.Eggs[egg]) or nil
+    end
+    local function lastUse(name, own)
+        local data = stats()
+        local at = data and data.PlayerActiveTimes and tonumber(data.PlayerActiveTimes[name]) or 0
+        return math.max(at, own or 0)
+    end
+
+    local api
+    local function tileOf(field)
+        if not api then pcall(function() api = require(RS.Gui.TileDisplay.BuffTile) end) end
+        local ok, tile = pcall(function() return api.GetBuffTile(field .. " Boost") end)
+        return ok and tile or nil
+    end
+    -- seconds left and stacks. The game's own buff tile has the exact time, Atlas's list is the second opinion.
+    local function boost()
+        local tile = tileOf(K.FIELD)
+        if tile and tonumber(tile.TimerStart) and tonumber(tile.TimerDur) then
+            local left = tile.TimerStart + tile.TimerDur - now()
+            if left > 0 then return left, tonumber(tile.Combo) or 1 end
+        end
+        local ok, left, stacks = pcall(function()
+            local t = buffsCell[1].Fields[K.FIELD]
+            return t and t.Percent.Size.Y.Scale * 900, t and tonumber(tostring(t.Text.Text):match("%d+")) or 1
+        end)
+        if ok and left and left > 0 then return left, stacks end
+        return nil, 0
+    end
+    -- Every roll boosts some field: when one of them changes, the dice have landed
+    local function snapshot()
+        local seen = {}
+        local zones = workspace:FindFirstChild("FlowerZones")
+        if not (zones and api) then return nil end
+        for _, zone in ipairs(zones:GetChildren()) do
+            local tile = tileOf(zone.Name)
+            if tile then seen[zone.Name] = tostring(tile.TimerStart) .. "/" .. tostring(tile.Combo) end
+        end
+        return seen
+    end
+    local function landed(before)
+        local after = snapshot()
+        if not (before and after) then return false end
+        for name, value in pairs(after) do if before[name] ~= value then return true end end
+        return false
+    end
+    local function inField()
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        local zone = workspace:FindFirstChild("FlowerZones") and workspace.FlowerZones:FindFirstChild(K.FIELD)
+        if not (root and zone) then return false end
+        local p = zone.CFrame:PointToObjectSpace(root.Position)
+        return math.abs(p.X) <= zone.Size.X / 2 - 1 and math.abs(p.Z) <= zone.Size.Z / 2 - 1 and math.abs(root.Position.Y - zone.Position.Y) <= 30
+    end
+    local function send(name)
+        local ok = pcall(function() netCell[1]:Event("PlayerActivesCommand", { Name = name }) end)
+        if not ok then pcall(function() RS.Events.PlayerActivesCommand:FireServer({ Name = name }) end) end
+    end
+
+    local goneSince
+    local function look()
+        local left, stacks = boost()
+        if left then goneSince = nil else goneSince = goneSince or os.clock() end
+        return { left = left, stacks = stacks, glitterIn = lastUse("Glitter", mem.glitter) + 905.5 - now(),
+            sinceDice = now() - mem.dice, -- since dice last hit Pine Tree, misses don't matter
+            inField = inField(), fails = K.fails, gone = goneSince and os.clock() - goneSince or 0 }
+    end
+
+    -- Used by Atlas's convert check: no leaving for the hive (and no staying there) when Glitter is about to be due in the field
+    K.mustStay = function()
+        if env.AtlasKeepRun ~= runId or not K.on() then return false end
+        local ok, stay = pcall(function()
+            local s, cfg = look(), configCell[1].keepboost
+            local _, turn = K.decide(s, cfg)
+            return s.left ~= nil and turn == "glitter" and K.fails < 3 and s.left <= (tonumber(cfg.glitterat) or 3) * 60 + 45 and s.left > 60
+        end)
+        return ok and stay or false
+    end
+    -- About to leave anyway and Glitter is ready: use it now instead of having to come back for it
+    K.beforeLeaving = function()
+        if env.AtlasKeepRun ~= runId or not K.on() or K.busy then return end
+        pcall(function()
+            local s, cfg = look(), configCell[1].keepboost
+            local _, turn = K.decide(s, cfg)
+            if s.left and turn == "glitter" and s.glitterIn <= 0 and s.inField and s.left <= (tonumber(cfg.glitterat) or 3) * 60 + 300 then K.useGlitter("before converting") end
+        end)
+    end
+    K.useGlitter = function(why)
+        K.busy = true
+        local before = boost()
+        send("Glitter")
+        local sent = os.clock()
+        repeat task.wait(0.2) until (boost() or 0) > math.max(before or 0, 600) or os.clock() - sent > 4
+        local left, stacks = boost()
+        local worked = left ~= nil and left > math.max(before or 0, 600)
+        if worked then
+            mem.glitter, mem.glitters, K.fails = now(), mem.glitters + 1, 0
+            log("Glitter" .. (why and " " .. why or "") .. ", " .. clock(before or 0) .. " was left, now " .. stacks .. "x")
+        else
+            K.fails, K.failedAt = K.fails + 1, os.clock()
+            log("Glitter didn't work (try " .. K.fails .. ")")
+        end
+        K.busy = false
+        return worked
+    end
+
+    local silent = 0
+    local function roll(name, egg, left)
+        K.busy = true
+        local before, had = snapshot(), count(egg)
+        send(name)
+        local sent, limit = os.clock(), silent >= 3 and 3 or 6
+        repeat
+            task.wait(0.1)
+            local have = count(egg)
+            if had and have and have < had then K.countWorks = true end
+            -- no dice gone after 2 seconds: that use never arrived (lag), try again right away
+            if K.countWorks and had and have and have >= had and os.clock() - sent > 2 then break end
+        until landed(before) or os.clock() - sent > limit
+        if landed(before) then silent = 0 task.wait(0.15) else silent = silent + 1 end
+        while os.clock() - sent < 1.1 do task.wait() end
+        mem.rolls = mem.rolls + 1
+        mem.phase = (mem.phase or 0) + 1
+        local after, stacks = boost()
+        if after and after > math.max(left or 0, 600) then
+            mem.dice, mem.hits = now(), mem.hits + 1
+            log(name .. " hit after " .. mem.phase .. " rolls, " .. clock(left or 0) .. " was left, now " .. stacks .. "x, " .. tostring(count(egg) or "?") .. " left")
+            mem.phase = 0
+        end
+        K.busy = false
+        return not (had and count(egg) and had <= 0)
+    end
+
+    task.spawn(function()
+        task.wait(8) -- the game's buffs need a moment to load
+        local atlasGui = _G.atlas
+        local had, missing = false, 0
+        while env.AtlasKeepRun == runId and _G.atlas == atlasGui do
+            local ok, err = pcall(function()
+                local cfg = configCell[1].keepboost
+                if not cfg.enabled then
+                    label.Text, label2.Text = "Keep 4x: off", " "
+                    had = false
+                    return
+                end
+                if not stats() then label.Text = "Keep 4x: waiting for the game to load" return end
+                if K.busy then return end
+                if K.fails >= 3 and os.clock() - (K.failedAt or 0) > 60 then K.fails = 0 end
+                local s = look()
+                -- one missed reading isn't a lost boost
+                missing = s.left and 0 or missing + 1
+                if not s.left and missing < 8 then return end
+                if had and not s.left then
+                    mem.lost = mem.lost + 1
+                    log("LOST the boost")
+                end
+                had = s.left ~= nil
+                local action, turn = K.decide(s, cfg)
+                local dice = count("FieldDice")
+                local head = s.left and s.stacks .. "x " .. clock(s.left) or "No boost"
+                local low = dice and dice < 100 and " LOW!" or ""
+                label2.Text = string.format("%s dice%s | rolled %d, hit %d | glitter %d | lost %d", tostring(dice or "?"), low, mem.rolls, mem.hits, mem.glitters, mem.lost)
+                if action == "glitter" then
+                    label.Text = head .. " | Using Glitter"
+                    K.useGlitter()
+                elseif action == "go" then
+                    label.Text = head .. " | Going back to Pine for Glitter"
+                elseif action == "dice" then
+                    label.Text = head .. " | Rolling dice (" .. (mem.phase or 0) .. ")"
+                    local close = not s.left or s.left <= 45
+                    if cfg.backup and (close or dice == 0) and (count("LoadedDice") or 0) > 0 then roll("Loaded Dice", "LoadedDice", s.left)
+                    elseif cfg.backup and (close or dice == 0) and (count("SmoothDice") or 0) > 0 then roll("Smooth Dice", "SmoothDice", s.left)
+                    elseif dice == 0 then label.Text = head .. " | OUT OF FIELD DICE"
+                    else roll("Field Dice", "FieldDice", s.left) end
+                elseif turn == "glitter" then
+                    label.Text = head .. " | Glitter in " .. clock(s.left - (tonumber(cfg.glitterat) or 3) * 60)
+                else
+                    label.Text = head .. " | Dice in " .. clock(s.left - (tonumber(cfg.diceat) or 8) * 60)
+                end
+            end)
+            if not ok then K.busy = false label.Text = "Error: " .. tostring(err) end
+            task.wait(0.25)
+        end
+    end)
+end
+-- ===== End Keep 4x Boost =====
 
 -- ===== Added: Combo coconuts and fuzz bombs with Farm Near Position =====
 -- With "Farm Near Position" on, only take combo coconuts and fuzz bombs on your side, so two alts don't chase the same one.
@@ -78389,6 +78662,7 @@ AtlasBSS_Main = function(...)
         _C[7][1].wanted = 1
         _C[7][1].min = 1
         _C[221][1].boosters = _C[7][1]
+        _C[221][1].keepboost = { enabled = false, diceat = 8, glitterat = 3, backup = false }
         _C[221][1].autoglitter = { enabled = false, at = 120, blueflower = true, pinetree = true, bamboo = true }
         _C[221][1].redmain = { enabled = false, xflame = true, precise = true, smileys = true, blooms = true, overlay = true, prep = true, dark = true, darkat = 0, cashat = 60 }
         _C[221][1].convertfield = {
@@ -139094,6 +139368,14 @@ AtlasBSS_Main = function(...)
         _R[399] = EnvCheck_Fn_8907({ { _R[213] }, _C[221], _C[223] })
         _R[400] = Helper_BalloonRoot_3357({ { _R[213] } })
         _C[401][1] = Crypto_Honey_Mask_3294({ { _R[399] }, _C[221], _C[319], _C[222], _C[264], { _R[270] }, { _R[224] }, _C[241], { _R[398] }, _C[401], { _R[400] }, { _R[251] }, { _R[213] }, { _R[225] }, { _R[379] }, { _R[242] }, _C[223] })
+        do -- Keep 4x Boost: use Glitter before leaving for the hive when it's due soon
+            local check = _C[401][1]
+            _C[401][1] = function(...)
+                local go = check(...)
+                if go and AtlasKeepBoost.on() then AtlasKeepBoost.beforeLeaving() end
+                return go
+            end
+        end
         _R[402] = Crypto_Converting_hive_balloon_1838({ _C[221], { _R[400] }, _C[319], _C[233], { _C[401][1] }, { _R[216] }, { _R[334] }, { _C[323][1] }, { _R[251] }, { _R[213] }, { _R[306] }, { _R[390] }, _C[222], _C[241], { _R[345] }, { _R[232] }, _C[228], _C[235], _C[223], _C[274], { _R[377] } })
         _R[403] = Helper_BodyVelocity_5478({ _C[274], { _R[251] } })
         _R[404] = Crypto_Night_Memory_Match_3660({ _C[221], _C[223], { _R[213] }, { _R[291] }, { _R[225] }, { _R[403] }, { _R[270] }, { _R[206] }, { _R[345] }, _C[233], { _R[269] }, { _R[217] }, { _R[216] }, { _C[401][1] }, { _R[307] }, { _R[383] }, { _R[301] }, { _R[374] }, { _R[402] } })
@@ -141520,6 +141802,7 @@ AtlasBSS_Main = function(...)
                     _C[8][1] = __imul32(_C[11][1], _C[8][1])
                     _R[27] = _C[7][1]("Boosters")
                     AtlasAutoGlitter(_C[23][1].AddFolder("Auto Glitter"), _C[221], _C[235], _C[222])
+                    AtlasKeepBoostMenu(_C[23][1].AddFolder("Keep 4x Boost"), _C[221], _C[235], _C[319])
                     AtlasPathMenu(_R[263].farming.AddFolder("My Patterns"), _C[221])
                     AtlasConvertMenu(_R[263].farming.AddFolder("Convert By Field Boost"), _C[221], _C[319], _C[266])
                     AtlasRedMenu(_R[263].farming.AddFolder("Red Main"), _C[221])
