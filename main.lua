@@ -75739,10 +75739,8 @@ AtlasPathSetup = function(o)
         return buffs["Pop Star Aura"] and true or false
     end
     -- The star maxes out at 250 pops. Until then it rushes, after that it stays under the balloons and collects as usual.
-    -- Tree Pattern keeps going: past 250 every bubble still adds Bubble Bloat, and a bigger star leaves more bubbles behind.
     local STAR_MAX = 250
     local function starFull()
-        if active and active.home then return false end
         local ok, count = pcall(function()
             return tonumber((o.buffs[1].Graph.popstar.Text:gsub(",", "")):match("%d+"))
         end)
@@ -76613,7 +76611,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-F"
+    local BUILD = "1/2-G"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
