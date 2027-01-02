@@ -29125,6 +29125,7 @@ Helper_Token_4812 = function(__up)
         local r6, r7, r8, r16, r17, r18
         r6, r7 = __up[1][1](arg1)
         r16 = r6
+        if r16 == "Leaf" then return __up[3][1](r7, "leaves", 4) end
         if r16 ~= "Token" then
             r8 = 205509668 // __up[11][1]
             if r16 == "Shower" then
@@ -55827,13 +55828,19 @@ Auth_Cloud_8510 = function(__up)
                 if not r85.farmleaves then
                     return
                 end
-                while true do
-                    r2 = pairs
-                    r3 = __up[6][1].leaves
-                    r2, r3, r4 = r2(r3)
-                    _tfor_fn[12], _tfor_st[12], _tfor_var[12] = __tfor_prep(r2, r3, r81)
-                    r50("Finished", table.unpack(r2564, 1, r2564.n))
+                -- fixed: this part was missing. The closest leaf in this field.
+                local leaf, leafAway
+                for part in pairs(__up[6][1].leaves) do
+                    local there, spot = pcall(function() return part.Parent and part.Position end)
+                    if there and spot and __up[7][1](spot) == __up[8][1]
+                        and not (arg1.range and (arg1.origin - spot).magnitude >= arg1.range)
+                        and not (arg1.avoid and __up[9][1](spot, arg1.avoid)) then
+                        local away = __up[10][1](spot, true)
+                        if not leaf or away < leafAway then leaf, leafAway = part, away end
+                    end
                 end
+                if leaf then return "Leaf", leaf end
+                return
             elseif _pc == 10903020 then
                 if r8 then
                     return "Token", r8.v
@@ -76610,7 +76617,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-H"
+    local BUILD = "1/2-I"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
