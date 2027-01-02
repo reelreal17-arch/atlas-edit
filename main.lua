@@ -74686,6 +74686,7 @@ end
 -- Plates are studs from the picture's top left corner: 8 small squares that all start and end on the middle spot.
 -- look = the way the tool always points, in the picture (x right, y down).
 -- side = no path at all: farm like normal, but only inside this part of the field (left, top, right, bottom).
+-- home = never leaves this part of the field. porch = where it may go for a star shower, and only for that.
 AtlasPathFields = {
     -- "standard": picture right = +X, down = +Z.   "turned": picture right = +Z, up = +X.
     { name = "Pine Tree Forest", key = "pine", view = "standard", default = "Tadskirt Pinetree", patterns = {
@@ -74702,6 +74703,20 @@ AtlasPathFields = {
             plates = { { 20, 20 }, { 48, 20 } }, -- the second one is only used with "Second Plate Spot" on
             look = { 0, 1 }, -- away from the tree, out into the field
             nogo = { { 0, .60, .78, 1 } },
+        },
+        -- Like the blue hive in the tree corner: round and round under the tree, out to the left only for a star shower
+        ["Tree Pattern (Main)"] = {
+            face = true,
+            look = { 1, 1 }, -- out of the corner, into the field
+            home = { 0, 0, .44, .42 },
+            porch = { 0, 0, .60, .72 },
+            points = {
+                { .08, .06 }, { .08, .22 }, { .08, .38 }, { .24, .38 }, { .39, .36 }, { .39, .21 }, { .38, .07 }, { .23, .07 }, { .23, .24 },
+            },
+        },
+        ["Tree Pattern (Tad Alt)"] = { alwaysCombo = true, straight = true, -- 2 straight lines around the outside of the tree
+            home = { 0, 0, .48, .46 },
+            points = { { .08, .39 }, { .41, .39 }, { .41, .07 }, { .41, .39 } },
         },
     } },
     { name = "Bamboo Field", key = "bamboo", view = "turned", default = "Tadskirt Bamboo", patterns = {
@@ -74869,6 +74884,15 @@ AtlasPathSetup = function(o)
                 zone.Position.X + math.clamp(dx, -hx, hx), zone.Position.Y, zone.Position.Z + math.clamp(dz, -hz, hz))
         end
         path.plate = pattern.plates ~= nil
+        for _, name in ipairs({ "home", "porch" }) do
+            local h = pattern[name]
+            if h then
+                local ax, az = toWorld(zone, info.view, h[1], h[2])
+                local bx, bz = toWorld(zone, info.view, h[3], h[4])
+                path[name] = { minX = zone.Position.X + math.min(ax, bx), maxX = zone.Position.X + math.max(ax, bx),
+                    minZ = zone.Position.Z + math.min(az, bz), maxZ = zone.Position.Z + math.max(az, bz) }
+            end
+        end
         if pattern.look then
             local dx, dz = toWorld(zone, info.view, 0.5 + pattern.look[1] / 100, 0.5 + pattern.look[2] / 100)
             path.look = Vector3.new(dx * 100, 0, dz * 100)
@@ -74925,6 +74949,14 @@ AtlasPathSetup = function(o)
             if pathDistance(path, a.X + (b.X - a.X) * t, a.Z + (b.Z - a.Z) * t) > limit then return false end
         end
         return true
+    end
+
+    local function inBox(box, x, z) return x >= box.minX and x <= box.maxX and z >= box.minZ and z <= box.maxZ end
+    -- Tree Pattern: is this outside of where it stays? "special" = the ball, petals, duped tokens and first coconuts,
+    -- a main may leave for those when that's switched on.
+    local function awayFrom(path, x, z, special)
+        if not path.home or (special and path.face and settings().treeleave) then return false end
+        return not inBox(path.home, x, z)
     end
 
     -- How far off the path things may be. One Side patterns never go past the line.
@@ -75017,6 +75049,7 @@ AtlasPathSetup = function(o)
                 return false
             end
         end
+        if active.home and not inBox(bucket == "showers" and active.porch or active.home, position.X, position.Z) then return false end
         if bucket == "fuzzbombs" and not AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = position }) then return false end
         if bucket == "combococonuts" then
             if not AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = position }) then return false end
@@ -75028,7 +75061,8 @@ AtlasPathSetup = function(o)
         local hunting = BUCKETS[bucket] == "tokens" and active.face and not active.side and rushing() and isPriority(key)
             and (position.X - me.X) ^ 2 + (position.Z - me.Z) ^ 2 < 900
             and math.abs(position.X - active.center.X) < active.halfX and math.abs(position.Z - active.center.Z) < active.halfZ
-        if not hunting and pathDistance(active, position.X, position.Z) > leashOf(active) then return false end
+        local free = active.home and active.face -- a main in its tree may go anywhere in there
+        if not hunting and not free and pathDistance(active, position.X, position.Z) > leashOf(active) then return false end
         if cfg.nogo then
             for _, r in ipairs(active.nogo) do
                 if position.X >= r.minX and position.X <= r.maxX and position.Z >= r.minZ and position.Z <= r.maxZ then
@@ -75036,7 +75070,7 @@ AtlasPathSetup = function(o)
                 end
             end
         end
-        if not hunting and not straightOk(active, me, position, active.side and 2.5 or cfg.leash) then return false end
+        if not hunting and not free and not straightOk(active, me, position, active.side and 2.5 or cfg.leash) then return false end
         -- Alts keep moving forward. Things behind them get picked up when the loop comes back around.
         if heading then
             local hx, hz = heading.X - me.X, heading.Z - me.Z
@@ -75165,7 +75199,7 @@ AtlasPathSetup = function(o)
         for id, drop in pairs(drops) do
             if now > drop.ends + 0.25 then
                 if now > drop.ends + 5 then drops[id] = nil end -- kept a bit so Atlas's list can't bring it back
-            elseif drop.first and not drop.skip and math.abs(drop.spot.X - path.center.X) < path.halfX + 8
+            elseif drop.first and not drop.skip and not awayFrom(path, drop.spot.X, drop.spot.Z, true) and math.abs(drop.spot.X - path.center.X) < path.halfX + 8
                 and math.abs(drop.spot.Z - path.center.Z) < path.halfZ + 8 then
                 local away = math.sqrt((drop.spot.X - root.Position.X) ^ 2 + (drop.spot.Z - root.Position.Z) ^ 2)
                 -- leaves a little early, this one can't be missed
@@ -75186,7 +75220,7 @@ AtlasPathSetup = function(o)
             local spot = petal.spot
             if now > petal.ends + 0.25 then
                 petals[id] = nil
-            elseif not petal.skip and math.abs(spot.X - path.center.X) < path.halfX + 3 and math.abs(spot.Z - path.center.Z) < path.halfZ + 3
+            elseif not petal.skip and not awayFrom(path, spot.X, spot.Z, true) and math.abs(spot.X - path.center.X) < path.halfX + 3 and math.abs(spot.Z - path.center.Z) < path.halfZ + 3
                 and (not path.side or pathDistance(path, spot.X, spot.Z) == 0)
                 and AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot }) then
                 local away = math.sqrt((spot.X - root.Position.X) ^ 2 + (spot.Z - root.Position.Z) ^ 2)
@@ -75373,6 +75407,10 @@ AtlasPathSetup = function(o)
         end
         gyro.CFrame = CFrame.new(root.Position, root.Position + look)
         pcall(handleLock, root)
+    end
+    AtlasPath.limits = function() -- lobs: only the ones it can catch from its own part of the field
+        local path = current()
+        return path and path.home or nil
     end
     AtlasPath.onPattern = function() return current() ~= nil end
     -- Mains only look at things that are out in the field, never back at the wall
@@ -75599,7 +75637,7 @@ AtlasPathSetup = function(o)
             -- Puppy should have had it by now: maybe a kick was missed, so go and look
             local mine = t.turn == "me" or now - t.since > 3.2
             if spot and mine and now > (t.rest or 0) and math.abs(spot.X - path.center.X) < path.halfX + 8 and math.abs(spot.Z - path.center.Z) < path.halfZ + 8 then
-                local fine = anywhere or not path.side or pathDistance(path, spot.X, spot.Z) == 0
+                local fine = (anywhere or not path.side or pathDistance(path, spot.X, spot.Z) == 0) and not awayFrom(path, spot.X, spot.Z, true)
                 for _, r in ipairs(not anywhere and settings().nogo and path.nogo or {}) do
                     if spot.X >= r.minX and spot.X <= r.maxX and spot.Z >= r.minZ and spot.Z <= r.maxZ then fine = false end
                 end
@@ -75701,8 +75739,10 @@ AtlasPathSetup = function(o)
         return buffs["Pop Star Aura"] and true or false
     end
     -- The star maxes out at 250 pops. Until then it rushes, after that it stays under the balloons and collects as usual.
+    -- Tree Pattern keeps going: past 250 every bubble still adds Bubble Bloat, and a bigger star leaves more bubbles behind.
     local STAR_MAX = 250
     local function starFull()
+        if active and active.home then return false end
         local ok, count = pcall(function()
             return tonumber((o.buffs[1].Graph.popstar.Text:gsub(",", "")):match("%d+"))
         end)
@@ -75769,7 +75809,7 @@ AtlasPathSetup = function(o)
                 local move = length > 0 and math.min(bubbleTries[b.id] and pop / 2 or pop, length) / length or 0 -- didn't pop from there: get closer
                 local x, z = b.spot.X + dx * move, b.spot.Z + dz * move
                 local fine = math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
-                if path.side and pathDistance(path, x, z) > 0 then fine = false end
+                if path.side and pathDistance(path, x, z) > 0 or awayFrom(path, x, z) then fine = false end
                 for _, r in ipairs(fine and settings().nogo and path.nogo or {}) do
                     if x >= r.minX and x <= r.maxX and z >= r.minZ and z <= r.maxZ then fine = false end
                 end
@@ -75946,7 +75986,7 @@ AtlasPathSetup = function(o)
                 if select(2, iconOf(token)) ~= want or tokenGone(token) then return nil end
                 return token.Position
             end)
-            if ok and spot and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ
+            if ok and spot and not awayFrom(path, spot.X, spot.Z, true) and math.abs(spot.X - path.center.X) < path.halfX and math.abs(spot.Z - path.center.Z) < path.halfZ
                 and (path.face or AtlasComboMine(o.config[1].autofarm, o.zone and o.zone[1], { Position = spot })) then
                 local skip = false
                 for _, b in ipairs(blocked) do
@@ -76093,7 +76133,7 @@ AtlasPathSetup = function(o)
                     or (kind == "Smiley" and now - dupe.at > (o.config[1].autofarm.smileytime or 4))
                     or (kind ~= "Bear Morph" and kind ~= "Smiley")
                 local off = pathDistance(path, x, z)
-                local fine = ready and math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
+                local fine = ready and not awayFrom(path, x, z, true) and math.abs(x - path.center.X) < path.halfX and math.abs(z - path.center.Z) < path.halfZ
                     and (path.side and (off == 0 or cfg.dupecross == true) or not path.side and off < 25)
                 if fine and not path.side and cfg.nogo then
                     for _, n in ipairs(path.nogo) do
@@ -76455,6 +76495,7 @@ AtlasPathSetup = function(o)
                 or bubble and "bubble" or ball and "puppy ball" or combo and "combo coconut" or quiet and "just walking"
                 or path.side and "farming its side" or "walking to point " .. walk.index
             if combo then prize, nextLook, noPickupUntil = nil, 0, 0 end
+            if path.home and bubble and not duped and nextFalling(root, speed) then bubble, prize, nextLook = nil, nil, 0 end -- out for the shower, then right back
             if prize and nextFalling(root, speed) then
                 prize, bubble, nextLook = nil, nil, 0
             elseif prize and ((now < restUntil and (bubble or ball)) or (owed and not bubble and not ball)) then
@@ -76471,7 +76512,7 @@ AtlasPathSetup = function(o)
                 elseif prize then
                     if grabToken(path, true, speed, function(at) return ballUrgent(path, at) or findDuped(path, at) or (os.clock() >= comboBlind and comboReady(path)) end) then restUntil, owed = os.clock() + 1, true end
                 elseif bubble then
-                    popBubbles(path, function(at) return ballUrgent(path, at) or findDuped(path, at) or (os.clock() >= restUntil and findToken(path, at, true) ~= nil) end)
+                    popBubbles(path, function(at) return ballUrgent(path, at) or (path.home and nextFalling(at, speed) ~= nil) or findDuped(path, at) or (os.clock() >= restUntil and findToken(path, at, true) ~= nil) end)
                 else
                     chaseBall(path)
                 end
@@ -76572,7 +76613,7 @@ AtlasPathSetup = function(o)
     end
 
     -- Small line of text on screen: which build this is and what the pattern is doing
-    local BUILD = "1/2-E"
+    local BUILD = "1/2-F"
     local statusGui, statusNext = nil, 0
     AtlasPath.showStatus = function()
         if os.clock() < statusNext then return end
@@ -76667,6 +76708,7 @@ AtlasPathMenu = function(folder, configCell)
     folder.AddSwitch("Mains Stay Under Balloons", nil, "pathpatterns", "balloons")
     folder.AddSwitch("Mains Play With Puppy Ball", nil, "pathpatterns", "puppy")
     folder.AddSwitch("Follow Puppy Ball Anywhere In Field", nil, "pathpatterns", "ballanywhere")
+    folder.AddSwitch("Tree Pattern: Leave For Ball, Petals, Duped Too", nil, "pathpatterns", "treeleave")
     folder.AddSwitch("Mains Build Pop Star Under Balloons", nil, "pathpatterns", "popstar")
     folder.AddSwitch("Alts Go For Summon Frog Tokens", nil, "pathpatterns", "frogs")
     folder.AddSwitch("Alts Dodge Bubbles", nil, "pathpatterns", "dodge")
@@ -78624,6 +78666,10 @@ AtlasLobsMenu = function(folder, configCell)
         return root, humanoid
     end
     local function boxOf(zone)
+        local home = AtlasPath and AtlasPath.limits and AtlasPath.limits()
+        if home and configCell[1].autofarm and configCell[1].autofarm.enabled and math.abs(home.minX - zone.Position.X) <= zone.Size.X and math.abs(home.minZ - zone.Position.Z) <= zone.Size.Z then
+            return { x1 = home.minX + 2, x2 = home.maxX, z1 = home.minZ + 2, z2 = home.maxZ }
+        end
         return { x1 = zone.Position.X - zone.Size.X / 2 + 2, x2 = zone.Position.X + zone.Size.X / 2 - 2,
             z1 = zone.Position.Z - zone.Size.Z / 2 + 2, z2 = zone.Position.Z + zone.Size.Z / 2 - 2 }
     end
@@ -79833,7 +79879,7 @@ AtlasBSS_Main = function(...)
             blue1 = 55, blue2 = 57, blue3 = 57, blue4 = 57,
         }
         _C[221][1].pathpatterns = {
-            collect = false, maintokens = false, mainonly = true, dupecross = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 10, ballanywhere = true, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
+            collect = false, maintokens = false, mainonly = true, dupecross = false, nohoney = true, petalsfirst = true, firstcombo = true, status = true, leash = 12, reach = 20, nogo = true, balloons = true, puppy = true, maintainball = true, guidanceat = 10, ballanywhere = true, treeleave = false, popstar = true, popreach = 12, frogs = true, dodge = true, show = false, face = "Auto (Mains Only)",
             platesize = 12, plateout = 4, platesecond = false,
             usepine = false, usebamboo = false, useblue = false, usepepper = false,
             pine = "Tadskirt Pinetree", bamboo = "Tadskirt Bamboo", blue = "Tadskirt Blue Flower", pepper = "Middle Snake",
